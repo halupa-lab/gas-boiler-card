@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.3.0';
+const CARD_VERSION = '0.3.1';
 const CARD_TAG = 'gas-boiler-card';
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
@@ -26,17 +26,20 @@ const SERIES = [
   { key: 'dhw_temp', label: 'Бак ГВП', color: '#4aa8ff', axis: 't', unit: '°C' },
   { key: 'burner_power', label: 'Пальник', color: '#e53935', axis: 'p', unit: '%' },
   { key: 'pump_modulation', label: 'Насос', color: '#26a69a', axis: 'p', unit: '%' },
+  // l/h has no shared axis with °C or %: drawn only alone (tap its name), with its own right axis.
+  { key: 'pc0_flow', label: 'Потік PC0', color: '#a1887f', axis: 'f', soloOnly: true },
 ];
-// Shown in the readout at the cursor, not drawn (no shared axis for l/h).
-const EXTRA = [{ key: 'pc0_flow', label: 'Потік PC0', color: '#9e9e9e' }];
 
 // Status band under the graph, by service code; anything else is "other".
 const BAND = [
   { code: 200, label: 'Опалення', color: '#ff7043' },
   { code: 201, label: 'ГВП', color: '#4aa8ff' },
   { code: 204, label: 'Пауза', color: '#f5b400' },
+  // 202: «Програма оптимізації» in the gas-boiler-packages status sensor; frequent between heating
+  // runs, so it gets its own colour instead of hiding in "other".
+  { code: 202, label: 'Оптимізація', color: '#8f6bff' },
   { code: 203, label: 'Очікування', color: '#9e9e9e' },
-  { code: null, label: 'Інше', color: '#8f6bff' },
+  { code: null, label: 'Інше', color: '#ec407a' },
 ];
 const bandOf = (code) => BAND.find((b) => b.code === code) || BAND[BAND.length - 1];
 
@@ -51,6 +54,9 @@ const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a sec
 // Below the plot: the status band, then the time labels.
 const CH = { h: 220, l: 30, r: 34, t: 8, b: 38 };
 const BAND_H = 10;
+
+// For text from HA states that goes into innerHTML.
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
 
 const parseNum = (s) => {
   const v = parseFloat(s);
@@ -164,15 +170,18 @@ const STYLES = `
   .line { font-size: 0.85rem; padding: 1px 2px; display: inline-block; }
   .lines { display: flex; flex-direction: column; align-items: flex-start; }
 
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-  .chip { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 8px;
+  /* Two equal columns, label left and value right; one column on a narrow card (same breakpoint
+     as the heating / DHW blocks). The last error takes a whole row: its text can be long. */
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+  @container (max-width: 360px) { .chips { grid-template-columns: 1fr; } }
+  .chip { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; min-width: 0;
     background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); font-size: 0.85rem; --mdc-icon-size: 16px; }
-  .chip b { font-weight: 600; }
-  .chip.warn { color: var(--warning-color, #ffa600); }
-  /* The error text can be long («Занизька напруга мережі»): this chip may wrap. */
-  .chip.err { max-width: 100%; box-sizing: border-box; flex-wrap: wrap; }
-  .chip .nw { white-space: nowrap; }
-  .chip.err b { overflow-wrap: anywhere; }
+  .chip .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip b { font-weight: 600; white-space: nowrap; }
+  .chip[hidden] { display: none; }
+  .chip.err { grid-column: 1 / -1; flex-wrap: wrap; }
+  .chip.err .lbl { flex: none; }
+  .chip.err b { white-space: normal; overflow-wrap: anywhere; margin-left: auto; text-align: right; }
 
   .today { border-top: 1px solid var(--divider-color, #ddd); padding-top: 10px; }
   .today-title { font-size: 0.8rem; margin-bottom: 6px; }
@@ -209,6 +218,11 @@ const STYLES = `
   .ranges button { flex: 1 1 0; min-width: 0; white-space: nowrap; font: inherit; font-size: 0.8rem; padding: 4px 2px; border-radius: 8px; cursor: pointer;
     border: 1px solid var(--divider-color, #ddd); background: none; color: var(--primary-text-color); }
   .ranges button.on { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .nav { display: flex; align-items: center; gap: 6px; width: 100%; }
+  .nav button { font: inherit; background: none; border: none; color: var(--primary-text-color); cursor: pointer;
+    padding: 4px; border-radius: 8px; display: flex; align-items: center; justify-content: center; --mdc-icon-size: 24px; }
+  .nav button:disabled { color: var(--disabled-text-color, #888); cursor: default; }
+  .nav .nav-label { flex: 1; font-weight: 600; font-size: 0.95rem; }
   .graph.nodata .pinfo, .graph.nodata .phint, .graph.nodata svg.chart, .graph.nodata .legend { display: none; }
   .graph-msg { font-size: 0.8rem; padding: 8px 0; }
   .graph-msg:empty { display: none; }
@@ -237,6 +251,8 @@ class GasBoilerCard extends HTMLElement {
     this._solo = null;
     this._selT = null;
     this._geo = null;
+    this._end = null;  // null = live (last N hours up to now); else end of a past period, ms
+    this._past = null; // { end, h, hist } of the past period on screen
     this._pinfoHtml = '';
     // The visual editor calls setConfig on every keystroke, so the DOM is rebuilt from the new config.
     this._built = false;
@@ -400,12 +416,11 @@ class GasBoilerCard extends HTMLElement {
           </div>
 
           <div class="chips">
-            <div class="chip" data-key="heatblock"><ha-icon icon="mdi:thermometer"></ha-icon>Теплообмінник <b class="num" id="heatblock">${NA}</b></div>
-            <div class="chip" data-key="pressure"><ha-icon icon="mdi:gauge"></ha-icon>Тиск <b class="num" id="pressure">${NA}</b></div>
-            <div class="chip" data-key="dhw_priority"><ha-icon icon="mdi:priority-high"></ha-icon>Пріоритет ГВП <b id="prio">${NA}</b></div>
-            <div class="chip" data-key="pump_modulation" data-optional><ha-icon icon="mdi:pump"></ha-icon>Насос <b class="num" id="pump">${NA}</b></div>
-            <div class="chip" data-key="pc0_flow" data-optional><ha-icon icon="mdi:waves-arrow-right"></ha-icon>Потік PC0 <b class="num" id="pc0">${NA}</b></div>
-            <div class="chip err" id="err-chip" data-key="${this._config.last_error_text ? 'last_error_text' : 'last_error'}"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span class="nw">Остання помилка</span><b class="num" id="err">${NA}</b></div>
+            <div class="chip" data-key="heatblock"><ha-icon icon="mdi:thermometer"></ha-icon><span class="lbl">Теплообмінник</span><b class="num" id="heatblock">${NA}</b></div>
+            <div class="chip" data-key="pressure"><ha-icon icon="mdi:gauge"></ha-icon><span class="lbl">Тиск</span><b class="num" id="pressure">${NA}</b></div>
+            <div class="chip" data-key="pump_modulation" data-optional><ha-icon icon="mdi:pump"></ha-icon><span class="lbl">Насос</span><b class="num" id="pump">${NA}</b></div>
+            <div class="chip" data-key="pc0_flow" data-optional><ha-icon icon="mdi:waves-arrow-right"></ha-icon><span class="lbl">Потік PC0</span><b class="num" id="pc0">${NA}</b></div>
+            <div class="chip err" id="err-chip" data-key="${this._config.last_error_text ? 'last_error_text' : 'last_error'}"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span class="lbl">Остання помилка</span><b class="num" id="err">${NA}</b></div>
           </div>
 
           <div class="today">
@@ -423,6 +438,11 @@ class GasBoilerCard extends HTMLElement {
             <div class="graph-msg muted" id="graph-msg">Завантаження історії…</div>
             <div class="graph-bottom">
               <div class="legend muted" id="legend"></div>
+              <div class="nav">
+                <button id="nav-prev" aria-label="Назад"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+                <button id="nav-label" class="nav-label"></button>
+                <button id="nav-next" aria-label="Вперед"><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+              </div>
               <div class="ranges" id="ranges"></div>
             </div>
           </div>
@@ -512,8 +532,6 @@ class GasBoilerCard extends HTMLElement {
     const pc0St = this._st('pc0_flow');
     const pc0Unit = pc0St && pc0St.attributes.unit_of_measurement;
     this._setText('pc0', pc0 == null ? NA : pc0Unit ? `${fmtNum(pc0)} ${UNIT_UK[pc0Unit] || pc0Unit}` : fmtNum(pc0));
-    const prio = this._bool('dhw_priority');
-    this._setText('prio', prio == null ? NA : prio ? 'увімк.' : 'вимк.');
     // EMS-ESP: "--(2972) @uptime 1084183 - 1084183 min"; the number in brackets is the code,
     // the full text (with when it happened) is in the entity's dialog.
     this._setText('err', this._errorText());
@@ -540,7 +558,7 @@ class GasBoilerCard extends HTMLElement {
     if (!(Number(c.graph_hours) > 0)) return null;
     const series = SERIES.filter((s) => c[s.key]);
     if (!series.length) return null;
-    return { series, extra: EXTRA.filter((s) => c[s.key]), band: !!c.service_code };
+    return { series, band: !!c.service_code };
   }
 
   _buildGraph() {
@@ -585,35 +603,52 @@ class GasBoilerCard extends HTMLElement {
       this._hours = Number(b.dataset.h);
       this._selT = null;
       this._drawGraph();
+      if (this._end != null) this._loadPast();
+    });
+    this._el('nav-prev').addEventListener('click', () => this._nav(-1));
+    this._el('nav-next').addEventListener('click', () => this._nav(1));
+    // Tap on the date: back to live.
+    this._el('nav-label').addEventListener('click', () => {
+      if (this._end == null) return;
+      this._end = null;
+      this._selT = null;
+      this._drawGraph();
     });
   }
 
-  // Loads the last 24 h once (history/history_during_period, as the HA frontend's fetchDateWS),
-  // then live states are appended from set hass, and every 30 min it is reloaded.
+  // One history request (history/history_during_period, as the HA frontend's fetchDateWS).
+  // `status` (text) is loaded too: the readout shows its words at the cursor, the card keeps no code table.
+  async _fetchHistory(g, start, end) {
+    const keys = g.series.map((s) => s.key).concat(g.band ? ['service_code', 'status'] : []);
+    const ids = [...new Set(keys.map((k) => this._config[k]))];
+    const res = await this._hass.callWS({
+      type: 'history/history_during_period',
+      start_time: new Date(start).toISOString(),
+      end_time: new Date(end).toISOString(),
+      entity_ids: ids,
+      minimal_response: true,
+      no_attributes: true,
+    });
+    const hist = {};
+    for (const k of keys) {
+      // Compressed states: s = state, lu = last_updated in SECONDS, lc = last_changed if different.
+      const val = k === 'status' ? (x) => (['unavailable', 'unknown', ''].includes(x) ? null : x) : parseNum;
+      hist[k] = (res[this._config[k]] || []).map((x) => [(x.lc || x.lu) * 1000, val(x.s)]);
+    }
+    return hist;
+  }
+
+  // Live: the last 24 h, loaded once; then live states are appended from set hass, and every 30 min
+  // it is reloaded.
   async _loadHistory() {
     const g = this._graphKeys();
     if (!g || this._loading || !this._hass.callWS) return;
     this._loading = true;
     const gen = this._gen;
-    const keys = [...g.series, ...g.extra].map((s) => s.key).concat(g.band ? ['service_code'] : []);
-    const ids = [...new Set(keys.map((k) => this._config[k]))];
-    const end = new Date();
-    const start = new Date(end.getTime() - HISTORY_HOURS * 3600 * 1000);
+    const end = Date.now();
     try {
-      const res = await this._hass.callWS({
-        type: 'history/history_during_period',
-        start_time: start.toISOString(),
-        end_time: end.toISOString(),
-        entity_ids: ids,
-        minimal_response: true,
-        no_attributes: true,
-      });
+      const hist = await this._fetchHistory(g, end - HISTORY_HOURS * 3600 * 1000, end);
       if (gen !== this._gen) return;
-      const hist = {};
-      for (const k of keys) {
-        // Compressed states: s = state, lu = last_updated in SECONDS, lc = last_changed if different.
-        hist[k] = (res[this._config[k]] || []).map((x) => [(x.lc || x.lu) * 1000, parseNum(x.s)]);
-      }
       this._hist = hist;
       this._histAt = Date.now();
       this._graphError = false;
@@ -626,6 +661,75 @@ class GasBoilerCard extends HTMLElement {
       if (gen === this._gen) this._loading = false;
     }
     this._drawGraph();
+  }
+
+  // A past period, loaded when the user steps back to it. Only the latest request may write.
+  async _loadPast() {
+    const g = this._graphKeys();
+    if (!g || !this._hass.callWS || this._end == null) return;
+    const end = this._end;
+    const h = this._hours;
+    const token = (this._pastToken = (this._pastToken || 0) + 1);
+    const gen = this._gen;
+    let hist = null;
+    let error = false;
+    try {
+      hist = await this._fetchHistory(g, end - h * 3600 * 1000, end);
+    } catch (e) {
+      console.warn(`${CARD_TAG}: history`, e);
+      error = true;
+    }
+    if (gen !== this._gen || token !== this._pastToken) return;
+    this._past = { end, h, hist, error };
+    this._drawGraph();
+  }
+
+  // What the graph shows now: live data up to now, or a loaded past period. null = still loading.
+  _src() {
+    if (this._end == null) return this._hist ? { hist: this._hist, t1: Date.now(), live: true } : null;
+    const p = this._past;
+    if (p && p.end === this._end && p.h === this._hours) return p.hist ? { hist: p.hist, t1: p.end, live: false } : null;
+    return null;
+  }
+
+  // Step one period back / forward. From live, the first step goes to the last round period
+  // (for 24 h: yesterday 00:00–24:00), like the day switch of deye-flow-card.
+  _nav(dir) {
+    const H = this._hours * 3600 * 1000;
+    const now = Date.now();
+    if (dir < 0) {
+      if (this._end == null) {
+        const midnight = new Date(now);
+        midnight.setHours(0, 0, 0, 0);
+        this._end = midnight.getTime() + Math.floor((now - midnight.getTime()) / H) * H;
+      } else {
+        this._end -= H;
+      }
+    } else {
+      if (this._end == null) return;
+      this._end += H;
+      if (this._end >= now) this._end = null;
+    }
+    this._selT = null;
+    this._past = null;
+    this._drawGraph();
+    if (this._end != null) this._loadPast();
+  }
+
+  // 00:00 at the end of a period reads better as 24:00 of the day it closes.
+  _endTxt() {
+    const end = new Date(this._end);
+    return end.getHours() === 0 && end.getMinutes() === 0 ? '24:00' : hhmm(end);
+  }
+
+  _navLabel() {
+    if (this._end == null) return `Останні ${this._hours} год`;
+    const end = new Date(this._end);
+    const start = new Date(this._end - this._hours * 3600 * 1000);
+    const day = (d) => `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`;
+    const endTxt = this._endTxt();
+    if (this._hours === 24 && start.getHours() === 0 && start.getMinutes() === 0) return day(start);
+    return `${day(start)}, ${hhmm(start)}–${endTxt}`;
   }
 
   _updateGraph() {
@@ -643,8 +747,9 @@ class GasBoilerCard extends HTMLElement {
       const t = Date.parse(st.last_changed);
       const pts = this._hist[k];
       const last = pts[pts.length - 1];
-      if (Number.isFinite(t) && (!last || t > last[0])) pts.push([t, parseNum(st.state)]);
+      if (Number.isFinite(t) && (!last || t > last[0])) pts.push([t, k === 'status' ? this._text('status') : parseNum(st.state)]);
     }
+    if (this._end != null) return; // a past period does not change
     if (Date.now() - this._drawnAt > LIVE_REDRAW_MS) this._drawGraph();
     else if (this._selT == null) this._showPoint(); // "now" values follow the live states
   }
@@ -653,13 +758,19 @@ class GasBoilerCard extends HTMLElement {
     const g = this._graphKeys();
     if (!g || !this._built) return;
     this._drawnAt = Date.now();
-    this._setText('graph-msg', this._graphError ? 'Історія недоступна' : this._hist ? '' : 'Завантаження історії…');
-    this._setClass('graph', 'nodata', !this._hist);
+    const src = this._src();
+    const pastErr = this._end != null && this._past && this._past.error && this._past.end === this._end;
+    const err = this._end == null ? this._graphError : pastErr;
+    this._setText('graph-msg', err ? 'Історія недоступна' : src ? '' : 'Завантаження історії…');
+    this._setClass('graph', 'nodata', !src);
     for (const b of this._el('ranges').children) this._setClassEl(b, 'on', Number(b.dataset.h) === this._hours);
-    if (!this._hist) return;
+    this._setText('nav-label', this._navLabel());
+    this._el('nav-next').disabled = this._end == null;
+    if (!src) return;
+    const hist = src.hist;
 
     const W = this._cw || this._el('chartbox').clientWidth || 400;
-    const t1 = Date.now();
+    const t1 = src.t1;
     const t0 = t1 - this._hours * 3600 * 1000;
     const pw = W - CH.l - CH.r;
     const ph = CH.h - CH.t - CH.b;
@@ -667,15 +778,16 @@ class GasBoilerCard extends HTMLElement {
     this._geo = { t0, t1, pw, w: W };
     if (this._selT != null && this._selT < t0) this._selT = null;
 
-    const visible = g.series.filter((s) => !this._solo || this._solo === s.key);
+    const visible = g.series.filter((s) => (this._solo ? this._solo === s.key : !s.soloOnly));
     const temps = visible.filter((s) => s.axis === 't');
     const pcts = visible.filter((s) => s.axis === 'p');
+    const flows = visible.filter((s) => s.axis === 'f');
 
     // °C range from the visible lines in the window, in steps of 10 °C, at least 20 °C high.
     // A setpoint of 0 means "no demand", not a temperature: it is not drawn.
     const inWin = (pts) => pts.slice(Math.max(0, idxAt(pts, t0)));
     const cleaned = (s) => {
-      const pts = inWin(this._hist[s.key] || []);
+      const pts = inWin(hist[s.key] || []);
       return s.key === 'flow_setpoint' ? pts.map(([t, v]) => [t, v != null && v <= 0 ? null : v]) : pts;
     };
     let lo = Infinity;
@@ -696,6 +808,11 @@ class GasBoilerCard extends HTMLElement {
     if (hi - lo < 20) hi = lo + 20;
     const YT = (v) => CH.t + ((hi - Math.min(Math.max(v, lo), hi)) / (hi - lo)) * ph;
     const YP = (v) => CH.t + ((100 - Math.min(Math.max(v, 0), 100)) / 100) * ph;
+    // Flow axis (l/h): 0 to the window maximum rounded up to 200.
+    let fmax = 0;
+    for (const s of flows) for (const [, v] of data[s.key]) if (v != null) fmax = Math.max(fmax, v);
+    fmax = Math.max(200, Math.ceil(fmax / 200) * 200);
+    const YF = (v) => CH.t + ((fmax - Math.min(Math.max(v, 0), fmax)) / fmax) * ph;
 
     let svg = '';
     // Grid follows the °C axis; the % axis gets its own labels on the right at 0/25/50/75/100.
@@ -711,6 +828,13 @@ class GasBoilerCard extends HTMLElement {
         const y = YP(v).toFixed(1);
         if (!temps.length) svg += `<line class="grid" x1="${CH.l}" x2="${W - CH.r}" y1="${y}" y2="${y}"/>`;
         svg += `<text x="${W - CH.r + 6}" y="${+y + 5}">${v}%</text>`;
+      }
+    }
+    if (flows.length) {
+      for (let i = 0; i <= 4; i++) {
+        const v = (fmax / 4) * i;
+        const y = YF(v).toFixed(1);
+        svg += `<line class="grid" x1="${CH.l}" x2="${W - CH.r}" y1="${y}" y2="${y}"/><text x="${W - CH.r + 4}" y="${+y + 5}">${Math.round(v)}</text>`;
       }
     }
 
@@ -730,7 +854,7 @@ class GasBoilerCard extends HTMLElement {
     }
 
     for (const s of visible) {
-      const yf = s.axis === 't' ? YT : YP;
+      const yf = s.axis === 't' ? YT : s.axis === 'f' ? YF : YP;
       const width = s.axis === 'p' ? 1.2 : 1.8;
       const dash = s.dash ? ' stroke-dasharray="5 3"' : '';
       svg += `<path d="${stepPath(data[s.key], X, yf, CH.l, W - CH.r)}" fill="none" stroke="${s.color}" stroke-width="${width}" stroke-linejoin="round"${dash}/>`;
@@ -740,7 +864,7 @@ class GasBoilerCard extends HTMLElement {
     if (g.band) {
       const by = CH.t + ph + 6;
       svg += `<rect class="track" x="${CH.l}" y="${by}" width="${pw}" height="${BAND_H}" rx="2"/>`;
-      const pts = inWin(this._hist.service_code || []);
+      const pts = inWin(hist.service_code || []);
       for (let i = 0; i < pts.length; i++) {
         const v = pts[i][1];
         if (v == null) continue;
@@ -772,9 +896,12 @@ class GasBoilerCard extends HTMLElement {
   // Values at the picked moment (or now) above the chart, like the power profile of deye-flow-card.
   _showPoint() {
     const g = this._graphKeys();
-    if (!g || !this._hist || !this._geo) return;
+    const src = this._src();
+    if (!g || !src || !this._geo) return;
+    const hist = src.hist;
     const sel = this._selT;
-    const t = sel == null ? Date.now() : sel;
+    // Without a cursor: now (live), or the end of the past period on screen.
+    const t = sel != null ? sel : src.live ? Date.now() : src.t1 - 1;
     const cursor = this._el('cursor');
     if (cursor) {
       if (sel == null) cursor.setAttribute('visibility', 'hidden');
@@ -793,23 +920,27 @@ class GasBoilerCard extends HTMLElement {
       const u = st && st.attributes.unit_of_measurement;
       return u ? `${fmtNum(v)} ${UNIT_UK[u] || u}` : fmtNum(v);
     };
+    // Status at the cursor: colour of its band, words from the status sensor's history
+    // («Програма оптимізації», «Код 283»); without them the band name and the code.
     let status = '';
     if (g.band) {
-      const code = valueAt(this._hist.service_code, t);
+      const code = valueAt(hist.service_code, t);
+      const text = valueAt(hist.status, t);
       const b = code == null ? null : bandOf(Math.round(code));
-      status = b ? ` · <i style="background:${b.color}"></i>${b.label}${b.code == null ? ` (${Math.round(code)})` : ''}` : ` · ${NA}`;
+      const words = text || (b && `${b.label}${b.code == null ? ` (${Math.round(code)})` : ''}`);
+      status = b ? ` · <i style="background:${b.color}"></i>${esc(words)}` : ` · ${NA}`;
     }
-    const off = (k) => (this._solo && this._solo !== k ? ' off' : '');
+    // Dimmed: lines not drawn now (another line is alone, or the flow, drawn only alone).
+    const off = (k) => (this._solo ? this._solo !== k : g.series.find((s) => s.key === k).soloOnly) ? ' off' : '';
     const html =
-      `<span class="ptime">${sel == null ? 'Зараз' : hhmm(new Date(sel))}${status}</span>` +
-      g.series.map((s) => `<div data-solo="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${fmt(s, valueAt(this._hist[s.key], t))}</b></div>`).join('') +
-      g.extra.map((s) => `<div><span><i style="background:${s.color}"></i>${s.label}</span><b>${fmt(s, valueAt(this._hist[s.key], t))}</b></div>`).join('');
+      `<span class="ptime">${sel != null ? hhmm(new Date(sel)) : src.live ? 'Зараз' : this._endTxt()}${status}</span>` +
+      g.series.map((s) => `<div data-solo="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${esc(fmt(s, valueAt(hist[s.key], t)))}</b></div>`).join('');
     // set hass comes often; rewrite the readout only when its text changed.
     if (html !== this._pinfoHtml) {
       this._pinfoHtml = html;
       this._el('pinfo').innerHTML = html;
     }
-    this._setText('phint', this._solo ? 'Показано одну лінію. Натисни на неї ще раз, щоб повернути всі.' : 'Натисни на назву, щоб показати лише цю лінію.');
+    this._setText('phint', this._solo ? 'Показано одну лінію. Натисни на неї ще раз, щоб повернути всі.' : 'Натисни на назву, щоб показати лише цю лінію (потік PC0 видно лише так).');
   }
 }
 

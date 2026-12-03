@@ -4,18 +4,19 @@ Home Assistant card for a gas boiler: at a glance, what the boiler heats right n
 
 Made for a Bosch Condens 5700i W read through [EMS-ESP](https://github.com/emsesp/EMS-ESP32), but every entity comes from the card YAML.
 
-One JavaScript file, no build step, no dependencies. **Read-only:** the card never calls services and never shows controls. Clicking an item opens the standard Home Assistant dialog of its entity (history), nothing else. Boiler `number` / `switch` entities (flow setpoint, DHW priority) are only displayed as values.
+One JavaScript file, no build step, no dependencies. **Read-only:** the card never calls services and never shows controls. Clicking an item opens the standard Home Assistant dialog of its entity (history), nothing else. Boiler `number` entities (flow setpoint) are only displayed as values.
 
 ## What it shows
 
 - Big line: «Опалення» / «Бойлер ГВП» / «Пауза» / «Очікування», or the status text for other codes; below it the full status text and the 3-way valve position.
 - Flame icon (on / off) and burner power, %.
 - Two blocks side by side (stacked when the card is narrow, e.g. on a phone): heating flow °C vs setpoint, DHW tank °C vs setpoint. The block that gets the heat now is highlighted.
-- Heat block °C, system pressure, pump modulation %, PC0 flow (unit as Home Assistant reports it), DHW priority on / off, last error code.
+- Heat block °C, system pressure, pump modulation %, PC0 flow (unit as Home Assistant reports it) in two columns (one on a narrow card), and the last error.
 - «Немає зв'язку з котлом» when the link sensor is off or unavailable; the values below are faded (they are the last ones received).
 - Today: time in heating (200), DHW (201) and pause (204), and the number of DHW and pause periods.
-- Graph for the last 1 / 3 / 6 / 12 / 24 hours (buttons under it): flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on the °C axis, burner power and pump modulation on the % axis, and a coloured status band: heating (200), DHW (201), pause (204), standby (203), other. Gaps mean no data.
-- Move the mouse or a finger over the graph: the values at that moment (and the status) are shown above it; without a cursor they show «Зараз». Tap a name to show only that line, tap it again for all lines.
+- Graph for the last 1 / 3 / 6 / 12 / 24 hours (buttons under it): flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on the °C axis, burner power and pump modulation on the % axis, and a coloured status band: heating (200), DHW (201), pause (204), optimisation program (202), standby (203), other. Gaps mean no data. The PC0 flow (l/h) is drawn only alone, with its own axis: tap its name.
+- ‹ › under the graph step back and forward in time: with 24 h by calendar days (02.12, 01.12, …), with shorter ranges by round periods (e.g. 12:00–18:00). Tap the date to return to the live view. Past periods are loaded from the recorder when you open them; how far back depends on the recorder's `purge_keep_days` (10 days by default).
+- Move the mouse or a finger over the graph: the values at that moment and the status in words (from the `status` sensor's history, e.g. «Програма оптимізації», «Код 283») are shown above it; without a cursor they show «Зараз». Tap a name to show only that line, tap it again for all lines.
 - `unavailable` / `unknown` / missing values are shown as «—», never as 0.
 - Light and dark theme follow the Home Assistant theme.
 
@@ -47,7 +48,6 @@ Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card w
 | `dhw_temp` / `dhw_setpoint` | no | DHW tank temperature and setpoint, °C |
 | `dhw_charging` | no | Binary sensor, tank is being charged |
 | `dhw_3wayvalve` | no | Binary sensor, `on` = 3-way valve on DHW |
-| `dhw_priority` | no | Switch or binary sensor, DHW priority (only displayed) |
 | `last_error` | no | Last error; for EMS-ESP text like `--(2972) @uptime …` the code in brackets is shown |
 | `last_error_text` | no | Sensor with the error as text (state) and attributes `code` and `approx_time`, e.g. `sensor.gas_boiler_last_error` from gas-boiler-packages. When it has a value, the card shows «code — text (≈ time)» instead of the bare code |
 | `heating_time_today` / `dhw_time_today` / `pause_time_today` | no | Hours today (e.g. `history_stats`) |
