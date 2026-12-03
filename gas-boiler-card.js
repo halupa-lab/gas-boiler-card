@@ -224,9 +224,15 @@ const STYLES = `
     padding: 4px; border-radius: 8px; display: flex; align-items: center; justify-content: center; --mdc-icon-size: 24px; }
   .nav button:disabled { color: var(--disabled-text-color, #888); cursor: default; }
   .nav .nav-label { flex: 1; font-weight: 600; font-size: 0.95rem; }
-  .graph.nodata .pinfo, .graph.nodata .phint, .graph.nodata svg.chart, .graph.nodata .legend { display: none; }
-  .graph-msg { font-size: 0.8rem; padding: 8px 0; }
+  /* The chart keeps its height while a period loads, so the dashboard does not jump: the old chart
+     stays, faded, and the message sits on top of it. */
+  #chartbox { position: relative; min-height: ${CH.h}px; }
+  .graph-msg { position: absolute; top: 45%; left: 50%; transform: translate(-50%, -50%); white-space: nowrap;
+    padding: 4px 12px; border-radius: 8px; font-size: 0.85rem; pointer-events: none;
+    background: var(--card-background-color, #fff); border: 1px solid var(--divider-color, #ddd); }
   .graph-msg:empty { display: none; }
+  .graph.loading svg.chart, .graph.loading .pinfo { opacity: 0.35; transition: opacity 0.2s; }
+  .graph.nodata .pinfo, .graph.nodata .phint { visibility: hidden; }
 `;
 
 class GasBoilerCard extends HTMLElement {
@@ -435,8 +441,7 @@ class GasBoilerCard extends HTMLElement {
           <div class="graph nodata" id="graph" hidden>
             <div class="pinfo" id="pinfo"></div>
             <div class="phint muted" id="phint"></div>
-            <div id="chartbox"><svg class="chart" id="chart"></svg></div>
-            <div class="graph-msg muted" id="graph-msg">Завантаження історії…</div>
+            <div id="chartbox"><svg class="chart" id="chart"></svg><div class="graph-msg muted" id="graph-msg">Завантаження історії…</div></div>
             <div class="graph-bottom">
               <div class="legend muted" id="legend"></div>
               <div class="nav">
@@ -763,7 +768,9 @@ class GasBoilerCard extends HTMLElement {
     const pastErr = this._end != null && this._past && this._past.error && this._past.end === this._end;
     const err = this._end == null ? this._graphError : pastErr;
     this._setText('graph-msg', err ? 'Історія недоступна' : src ? '' : 'Завантаження історії…');
-    this._setClass('graph', 'nodata', !src);
+    // Nothing drawn yet: empty space of the same height. Drawn before: keep it faded while loading.
+    this._setClass('graph', 'nodata', !src && !this._geo);
+    this._setClass('graph', 'loading', !src && !!this._geo);
     for (const b of this._el('ranges').children) this._setClassEl(b, 'on', Number(b.dataset.h) === this._hours);
     this._setText('nav-label', this._navLabel());
     this._el('nav-next').disabled = this._end == null;
