@@ -1,0 +1,176 @@
+<!doctype html>
+<!--
+  Local preview of the card without Home Assistant. Open this file directly in a browser
+  (file://, no server): the card is a classic script, so it loads without a module server.
+  ha-card and ha-icon are stubs; theme colours approximate the HA default theme.
+-->
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Preview</title>
+<style>
+  :root, [data-theme="dark"] {
+    --primary-background-color: #111111;
+    --secondary-background-color: #282828;
+    --card-background-color: #1c1c1c;
+    --primary-text-color: #e1e1e1;
+    --secondary-text-color: #9b9b9b;
+    --disabled-text-color: #6f6f6f;
+    --divider-color: rgba(225, 225, 225, 0.12);
+    --primary-color: #03a9f4;
+    --error-color: #db4437;
+  }
+  [data-theme="light"] {
+    --primary-background-color: #fafafa;
+    --secondary-background-color: #e5e5e5;
+    --card-background-color: #ffffff;
+    --primary-text-color: #212121;
+    --secondary-text-color: #727272;
+    --disabled-text-color: #bdbdbd;
+    --divider-color: rgba(0, 0, 0, 0.12);
+  }
+  body { margin: 0; padding: 16px; background: var(--primary-background-color); color: var(--primary-text-color); font-family: Roboto, system-ui, sans-serif; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .bar button { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--divider-color); background: none; color: inherit; cursor: pointer; }
+  .cards small { display: block; color: var(--secondary-text-color); margin-bottom: 4px; }
+</style>
+<script>
+  // Stubs must exist before the card builds its DOM.
+  // Page CSS does not reach into the card's shadow root, so the stub styles itself like the real ha-card.
+  customElements.define('ha-card', class extends HTMLElement {
+    connectedCallback() {
+      Object.assign(this.style, { display: 'block', background: 'var(--card-background-color)', border: '1px solid var(--divider-color)', borderRadius: '12px' });
+    }
+  });
+  // Real ha-icon draws an MDI path; this stub does the same with paths from @mdi/js (loaded below).
+  customElements.define('ha-icon', class extends HTMLElement {
+    static get observedAttributes() { return ['icon']; }
+    // Icons live inside the card's shadow root, out of reach of document.querySelectorAll,
+    // so the stub keeps its own list to redraw once the icon paths arrive.
+    connectedCallback() { (window.ICONS ||= new Set()).add(this); this._draw(); }
+    disconnectedCallback() { window.ICONS.delete(this); }
+    attributeChangedCallback() { this._draw(); }
+    _draw() {
+      if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+      const name = (this.getAttribute('icon') || '').replace(/^mdi:/, '');
+      const key = 'mdi' + name.split('-').map((p) => p[0].toUpperCase() + p.slice(1)).join('');
+      const d = (window.MDI || {})[key] || '';
+      this.shadowRoot.innerHTML = `<svg viewBox="0 0 24 24" style="width:var(--mdc-icon-size,24px);height:var(--mdc-icon-size,24px);fill:currentColor;display:block"><path d="${d}"/></svg>`;
+      if (window.MDI && !d) console.warn('preview: unknown icon', name);
+    }
+  });
+</script>
+<script src="../gas-boiler-card.js"></script>
+</head>
+<body>
+<div class="bar" id="scenarios"></div>
+<div class="bar">
+  <button data-theme-btn="dark">Темна</button>
+  <button data-theme-btn="light">Світла</button>
+</div>
+<div class="bar" id="widths"></div>
+<div class="cards" id="cards"></div>
+
+<script type="module">
+  window.MDI = await import('https://cdn.jsdelivr.net/npm/@mdi/js@7.4.47/+esm');
+  (window.ICONS || []).forEach((i) => i._draw());
+
+  // Same keys as the example YAML in the README; entity IDs here are only labels for the stub hass.
+  const CONFIG = {
+    type: 'custom:gas-boiler-card',
+    status: 'sensor.gas_boiler_status',
+    service_code: 'sensor.boiler_servicecodenumber',
+    link: 'binary_sensor.boiler_08_status',
+    flame: 'binary_sensor.boiler_burngas',
+    burner_power: 'sensor.boiler_curburnpow',
+    heating_active: 'binary_sensor.boiler_heatingactive',
+    flow: 'sensor.boiler_curflowtemp',
+    flow_setpoint: 'number.boiler_selflowtemp',
+    heatblock: 'sensor.boiler_heatblock',
+    pressure: 'sensor.boiler_syspress',
+    dhw_temp: 'sensor.boiler_dhw_curtemp',
+    dhw_setpoint: 'sensor.boiler_dhw_settemp',
+    dhw_charging: 'binary_sensor.boiler_dhw_charging',
+    dhw_3wayvalve: 'binary_sensor.boiler_dhw_3wayvalve',
+    dhw_priority: 'switch.boiler_dhw_dhwprio',
+    last_error: 'sensor.boiler_lastcode',
+    heating_time_today: 'sensor.gas_boiler_heating_time_today',
+    dhw_time_today: 'sensor.gas_boiler_dhw_time_today',
+    pause_time_today: 'sensor.gas_boiler_pause_time_today',
+    dhw_count_today: 'sensor.gas_boiler_dhw_count_today',
+    pause_count_today: 'sensor.gas_boiler_pause_count_today',
+  };
+
+  const TEXTS = {
+    200: 'Опалення', 201: 'Нагрів бойлера ГВП', 203: 'Очікування, немає запиту',
+    204: 'Пауза: подача гарячіша за задану', 358: 'Захист насоса від блокування',
+  };
+  const BASE = {
+    link: 'on', prio: 'off', heatblock: 62, pressure: 1.8, dhwSet: 65, lastError: '--(2972) @uptime 1084183 - 1084183 min',
+    tHeat: 6.7, tDhw: 2.68, tPause: 0.1, nDhw: 8, nPause: 8,
+  };
+  // code / flame / valve / heatingActive / charging / power / flow / flowSet / dhw
+  const SCENARIOS = {
+    'Опалення (200)': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 42, flow: 55, flowSet: 58, dhw: 52.4 },
+    'Бойлер ГВП (201)': { code: 201, flame: 'on', valve: 'on', heat: 'off', charging: 'on', power: 61, flow: 83, flowSet: 82, dhw: 23.9, prio: 'on' },
+    'Пауза (204)': { code: 204, flame: 'off', valve: 'off', heat: 'on', charging: 'off', power: 0, flow: 61, flowSet: 55, dhw: 58 },
+    'Очікування (203)': { code: 203, flame: 'off', valve: 'off', heat: 'off', charging: 'off', power: 0, flow: 34, flowSet: 0, dhw: 61.5 },
+    'Інший код (358)': { code: 358, flame: 'off', valve: 'off', heat: 'off', charging: 'off', power: 0, flow: 30, flowSet: 0, dhw: 60 },
+    'Невідомий код 999, полум\'я, клапан ГВП': { code: 999, text: 'Код 999', flame: 'on', valve: 'on', heat: 'off', charging: 'on', power: 50, flow: 70, flowSet: 75, dhw: 40 },
+    'Немає зв\'язку': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 42, flow: 55, flowSet: 58, dhw: 52.4, link: 'off' },
+    'Усе unavailable': { all: 'unavailable' },
+  };
+  const WIDTHS = [320, 450, 600];
+
+  const hassFor = (s0) => {
+    const s = { ...BASE, ...s0 };
+    const st = (v, attributes = {}) => ({ state: s.all || (v == null ? 'unknown' : String(v)), attributes });
+    const c = CONFIG;
+    return { states: {
+      [c.status]: st(s.text || TEXTS[s.code] || `Код ${s.code}`, { code: s.all ? '-1' : String(s.code), service_code: '--' }),
+      [c.service_code]: st(s.code),
+      [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.heating_active]: st(s.heat),
+      [c.flow]: st(s.flow), [c.flow_setpoint]: st(s.flowSet), [c.heatblock]: st(s.heatblock), [c.pressure]: st(s.pressure),
+      [c.dhw_temp]: st(s.dhw), [c.dhw_setpoint]: st(s.dhwSet), [c.dhw_charging]: st(s.charging), [c.dhw_3wayvalve]: st(s.valve),
+      [c.dhw_priority]: st(s.prio), [c.last_error]: st(s.lastError),
+      [c.heating_time_today]: st(s.tHeat), [c.dhw_time_today]: st(s.tDhw), [c.pause_time_today]: st(s.tPause),
+      [c.dhw_count_today]: st(s.nDhw), [c.pause_count_today]: st(s.nPause),
+    } };
+  };
+
+  // One card; the buttons only change its container width, like resizing a dashboard column.
+  const box = document.createElement('div');
+  const label = document.createElement('small');
+  const card = document.createElement('gas-boiler-card');
+  card.setConfig(CONFIG);
+  box.append(label, card);
+  document.getElementById('cards').append(box);
+  const setWidth = (w) => {
+    box.style.width = `${w}px`;
+    label.textContent = `${w}px`;
+    document.querySelectorAll('#widths button').forEach((b) => (b.style.fontWeight = Number(b.textContent) === w ? 'bold' : ''));
+  };
+  for (const w of WIDTHS) {
+    const b = document.createElement('button');
+    b.textContent = w;
+    b.onclick = () => setWidth(w);
+    document.getElementById('widths').append(b);
+  }
+  setWidth(450);
+
+  // HA passes a NEW hass object on every change; do the same so update paths are exercised.
+  const show = (name) => (card.hass = hassFor(SCENARIOS[name]));
+  // Real HA opens the more-info dialog on this event; here it is only logged.
+  document.addEventListener('hass-more-info', (e) => console.info('hass-more-info', e.detail.entityId));
+  for (const name of Object.keys(SCENARIOS)) {
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.onclick = () => show(name);
+    document.getElementById('scenarios').append(b);
+  }
+  document.querySelectorAll('[data-theme-btn]').forEach((b) => (b.onclick = () => (document.documentElement.dataset.theme = b.dataset.themeBtn)));
+  show(Object.keys(SCENARIOS)[0]);
+</script>
+</body>
+</html>

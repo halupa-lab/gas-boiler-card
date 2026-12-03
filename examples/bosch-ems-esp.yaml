@@ -1,0 +1,24 @@
+# Example card YAML: Bosch Condens 5700i W through EMS-ESP (default EMS-ESP entity IDs)
+# plus the gas_boiler_* sensors from halupa-lab/gas-boiler-packages. Only `status` is required.
+type: custom:gas-boiler-card
+status: sensor.gas_boiler_status
+service_code: sensor.boiler_servicecodenumber
+link: binary_sensor.boiler_08_status
+flame: binary_sensor.boiler_burngas
+burner_power: sensor.boiler_curburnpow
+heating_active: binary_sensor.boiler_heatingactive
+flow: sensor.boiler_curflowtemp
+flow_setpoint: number.boiler_selflowtemp
+heatblock: sensor.boiler_heatblock
+pressure: sensor.boiler_syspress
+dhw_temp: sensor.boiler_dhw_curtemp
+dhw_setpoint: sensor.boiler_dhw_settemp
+dhw_charging: binary_sensor.boiler_dhw_charging
+dhw_3wayvalve: binary_sensor.boiler_dhw_3wayvalve
+dhw_priority: switch.boiler_dhw_dhwprio
+last_error: sensor.boiler_lastcode
+heating_time_today: sensor.gas_boiler_heating_time_today
+dhw_time_today: sensor.gas_boiler_dhw_time_today
+pause_time_today: sensor.gas_boiler_pause_time_today
+dhw_count_today: sensor.gas_boiler_dhw_count_today
+pause_count_today: sensor.gas_boiler_pause_count_today

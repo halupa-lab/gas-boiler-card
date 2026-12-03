@@ -1,1 +1,65 @@
-# gas-boiler-card
+# Gas Boiler Card
+
+Home Assistant card for a gas boiler: at a glance, what the boiler heats right now (space heating or the DHW tank), the key temperatures and today's time per mode.
+
+Made for a Bosch Condens 5700i W read through [EMS-ESP](https://github.com/emsesp/EMS-ESP32), but every entity comes from the card YAML.
+
+One JavaScript file, no build step, no dependencies. **Read-only:** the card never calls services and never shows controls. Clicking an item opens the standard Home Assistant dialog of its entity (history), nothing else. Boiler `number` / `switch` entities (flow setpoint, DHW priority) are only displayed as values.
+
+## What it shows
+
+- Big line: «Опалення» / «Бойлер ГВП» / «Пауза» / «Очікування», or the status text for other codes; below it the full status text and the 3-way valve position.
+- Flame icon (on / off) and burner power, %.
+- Two blocks side by side (stacked when the card is narrow, e.g. on a phone): heating flow °C vs setpoint, DHW tank °C vs setpoint. The block that gets the heat now is highlighted.
+- Heat block °C, system pressure, DHW priority on / off, last error code.
+- «Немає зв'язку з котлом» when the link sensor is off or unavailable; the values below are faded (they are the last ones received).
+- Today: time in heating (200), DHW (201) and pause (204), and the number of DHW and pause periods.
+- `unavailable` / `unknown` / missing values are shown as «—», never as 0.
+- Light and dark theme follow the Home Assistant theme.
+
+## Install (HACS)
+
+1. HACS → ⋮ → Custom repositories → paste this repository URL, category **Dashboard** → Add.
+2. Open **Gas Boiler Card** in HACS → Download.
+3. Reload the browser page.
+
+HACS adds the dashboard resource automatically. Updates come as new releases in HACS.
+
+## Add to a dashboard
+
+Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card with YAML. Full example with EMS-ESP entity IDs: [examples/bosch-ems-esp.yaml](examples/bosch-ems-esp.yaml).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `status` | yes | Status sensor with a text state and a numeric `code` attribute (service code; `-1` = none), e.g. `sensor.gas_boiler_status` from gas-boiler-packages |
+| `service_code` | no | Service code number sensor; used when the status sensor has no `code` |
+| `link` | no | Binary sensor, `on` = gateway talks to the boiler |
+| `flame` | no | Binary sensor, `on` = flame |
+| `burner_power` | no | Burner power, % |
+| `heating_active` | no | Binary sensor, heating active |
+| `flow` / `flow_setpoint` | no | Flow temperature and its setpoint, °C (a `number` entity is fine, it is only read) |
+| `heatblock` | no | Heat block temperature, °C |
+| `pressure` | no | System pressure, bar |
+| `dhw_temp` / `dhw_setpoint` | no | DHW tank temperature and setpoint, °C |
+| `dhw_charging` | no | Binary sensor, tank is being charged |
+| `dhw_3wayvalve` | no | Binary sensor, `on` = 3-way valve on DHW |
+| `dhw_priority` | no | Switch or binary sensor, DHW priority (only displayed) |
+| `last_error` | no | Last error; for EMS-ESP text like `--(2972) @uptime …` the code in brackets is shown |
+| `heating_time_today` / `dhw_time_today` / `pause_time_today` | no | Hours today (e.g. `history_stats`) |
+| `dhw_count_today` / `pause_count_today` | no | Number of periods today |
+| `title` | no | Card title; `''` hides it. Default «Газовий котел» |
+
+Codes used for the big line: 200 heating, 201 DHW tank, 203 standby, 204 pause (Bosch service codes). Any other code shows the status sensor's text.
+
+## Troubleshooting
+
+- **Card not found after install or update**: reload the browser page (in the companion app, close and reopen it).
+- **Which version is loaded**: the browser console shows `gas-boiler-card X.Y.Z` when the card loads.
+
+## Development
+
+`dev/preview.html` shows the card with stub data (scenarios, light / dark, widths 320 / 450 / 600). Open it via a local web server from the repository root, or directly as a file.
+
+## License
+
+MIT
