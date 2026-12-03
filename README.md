@@ -11,10 +11,11 @@ One JavaScript file, no build step, no dependencies. **Read-only:** the card nev
 - Big line: «Опалення» / «Бойлер ГВП» / «Пауза» / «Очікування», or the status text for other codes; below it the full status text and the 3-way valve position.
 - Flame icon (on / off) and burner power, %.
 - Two blocks side by side (stacked when the card is narrow, e.g. on a phone): heating flow °C vs setpoint, DHW tank °C vs setpoint. The block that gets the heat now is highlighted.
-- Heat block °C, system pressure, DHW priority on / off, last error code.
+- Heat block °C, system pressure, pump modulation %, PC0 flow (unit as Home Assistant reports it), DHW priority on / off, last error code.
 - «Немає зв'язку з котлом» when the link sensor is off or unavailable; the values below are faded (they are the last ones received).
 - Today: time in heating (200), DHW (201) and pause (204), and the number of DHW and pause periods.
-- Graph for the last 24 hours: flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on one °C axis, and a coloured status band under it: heating (200), DHW (201), pause (204), standby (203), other. Gaps mean no data.
+- Graph for the last 1 / 3 / 6 / 12 / 24 hours (buttons under it): flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on the °C axis, burner power and pump modulation on the % axis, and a coloured status band: heating (200), DHW (201), pause (204), standby (203), other. Gaps mean no data.
+- Move the mouse or a finger over the graph: the values at that moment (and the status) are shown above it; without a cursor they show «Зараз». Tap a name to show only that line, tap it again for all lines.
 - `unavailable` / `unknown` / missing values are shown as «—», never as 0.
 - Light and dark theme follow the Home Assistant theme.
 
@@ -40,20 +41,23 @@ Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card w
 | `heating_active` | no | Binary sensor, heating active |
 | `flow` / `flow_setpoint` | no | Flow temperature and its setpoint, °C (a `number` entity is fine, it is only read) |
 | `heatblock` | no | Heat block temperature, °C |
+| `pump_modulation` | no | Heating pump modulation, % |
+| `pc0_flow` | no | Flow rate sensor (EMS-ESP `pc0flow`); shown with the unit from Home Assistant |
 | `pressure` | no | System pressure, bar |
 | `dhw_temp` / `dhw_setpoint` | no | DHW tank temperature and setpoint, °C |
 | `dhw_charging` | no | Binary sensor, tank is being charged |
 | `dhw_3wayvalve` | no | Binary sensor, `on` = 3-way valve on DHW |
 | `dhw_priority` | no | Switch or binary sensor, DHW priority (only displayed) |
 | `last_error` | no | Last error; for EMS-ESP text like `--(2972) @uptime …` the code in brackets is shown |
+| `last_error_text` | no | Sensor with the error as text (state) and attributes `code` and `approx_time`, e.g. `sensor.gas_boiler_last_error` from gas-boiler-packages. When it has a value, the card shows «code — text (≈ time)» instead of the bare code |
 | `heating_time_today` / `dhw_time_today` / `pause_time_today` | no | Hours today (e.g. `history_stats`) |
 | `dhw_count_today` / `pause_count_today` | no | Number of periods today |
-| `graph_hours` | no | Hours shown in the graph. Default `24`; `0` hides the graph. The graph uses `flow`, `flow_setpoint`, `heatblock`, `dhw_temp` (those that are set) and `service_code` for the status band |
+| `graph_hours` | no | Range shown first: `1`, `3`, `6`, `12` or `24` hours. Default `6`; `0` hides the graph. The graph uses `flow`, `flow_setpoint`, `heatblock`, `dhw_temp`, `burner_power`, `pump_modulation` (those that are set), `pc0_flow` in the readout, and `service_code` for the status band |
 | `title` | no | Card title; `''` hides it. Default «Газовий котел» |
 
 Codes used for the big line: 200 heating, 201 DHW tank, 203 standby, 204 pause (Bosch service codes). Any other code shows the status sensor's text.
 
-The graph reads the Home Assistant recorder (`history/history_during_period`, the same call the history panel uses) once when the card opens, adds new states live and reloads every 30 minutes. It only reads; nothing is written.
+The graph reads the last 24 hours from the Home Assistant recorder (`history/history_during_period`, the same call the history panel uses) once when the card opens, adds new states live and reloads every 30 minutes. It only reads; nothing is written.
 
 ## Troubleshooting
 

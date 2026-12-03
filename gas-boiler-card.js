@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.2.0';
+const CARD_VERSION = '0.3.0';
 const CARD_TAG = 'gas-boiler-card';
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
@@ -18,13 +18,17 @@ const MODES = {
 
 const NA = '—';
 
-// Graph lines, all on one °C axis. Keys are card config keys.
+// Graph lines. axis 't' = °C on the left, 'p' = % on the right (0..100). Keys are card config keys.
 const SERIES = [
-  { key: 'flow', label: 'Подача', color: '#ff7043' },
-  { key: 'flow_setpoint', label: 'Задана подача', color: '#ff7043', dash: true },
-  { key: 'heatblock', label: 'Теплообмінник', color: '#ab47bc' },
-  { key: 'dhw_temp', label: 'Бак ГВП', color: '#4aa8ff' },
+  { key: 'flow', label: 'Подача', color: '#ff7043', axis: 't', unit: '°C' },
+  { key: 'flow_setpoint', label: 'Задана подача', color: '#ff7043', axis: 't', unit: '°C', dash: true },
+  { key: 'heatblock', label: 'Теплообмінник', color: '#ab47bc', axis: 't', unit: '°C' },
+  { key: 'dhw_temp', label: 'Бак ГВП', color: '#4aa8ff', axis: 't', unit: '°C' },
+  { key: 'burner_power', label: 'Пальник', color: '#e53935', axis: 'p', unit: '%' },
+  { key: 'pump_modulation', label: 'Насос', color: '#26a69a', axis: 'p', unit: '%' },
 ];
+// Shown in the readout at the cursor, not drawn (no shared axis for l/h).
+const EXTRA = [{ key: 'pc0_flow', label: 'Потік PC0', color: '#9e9e9e' }];
 
 // Status band under the graph, by service code; anything else is "other".
 const BAND = [
@@ -34,38 +38,70 @@ const BAND = [
   { code: 203, label: 'Очікування', color: '#9e9e9e' },
   { code: null, label: 'Інше', color: '#8f6bff' },
 ];
-const bandColor = (code) => (BAND.find((b) => b.code === code) || BAND[BAND.length - 1]).color;
+const bandOf = (code) => BAND.find((b) => b.code === code) || BAND[BAND.length - 1];
 
+// Range buttons, hours back from now. History is always loaded for the longest one.
+const RANGES = [1, 3, 6, 12, 24];
+const HISTORY_HOURS = 24;
 const HISTORY_REFETCH_MS = 30 * 60 * 1000; // full reload: trims the window and fixes missed updates
 const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a second in a busy house
-const GRAPH_W = 1000;                       // viewBox units; the SVG is stretched to the card
-const GRAPH_H = 100;
+
+// Chart geometry in CSS pixels: the viewBox width follows the real chart width (ResizeObserver),
+// so text and lines keep their size on a phone instead of shrinking with the card.
+// Below the plot: the status band, then the time labels.
+const CH = { h: 220, l: 30, r: 34, t: 8, b: 38 };
+const BAND_H = 10;
 
 const parseNum = (s) => {
   const v = parseFloat(s);
   return Number.isFinite(v) ? v : null;
 };
 
-// Step path (sensor values hold until the next change) in viewBox units; null breaks the line.
-// Points are first thinned to one per x unit (last wins): ~1000 steps are plenty for the width.
-const stepPath = (pts, x, y) => {
+const pad2 = (n) => String(n).padStart(2, '0');
+const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+// Index of the last point at or before t (-1 if none). Points are sorted by time.
+const idxAt = (pts, t) => {
+  let lo = 0;
+  let hi = pts.length - 1;
+  if (hi < 0 || pts[0][0] > t) return -1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (pts[mid][0] <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+};
+const valueAt = (pts, t) => {
+  const i = idxAt(pts || [], t);
+  return i < 0 ? null : pts[i][1];
+};
+
+// Step path in viewBox units: a sensor value holds until the next change. null breaks the line.
+// Points closer than ~1 unit are thinned (last wins): the width has only ~560 units anyway.
+const stepPath = (pts, x, y, x0, x1) => {
   let d = '';
   let open = false;
-  let lastX = null;
   let lastY = null;
+  let lastX = x0;
   for (let i = 0; i < pts.length; i++) {
     const [t, v] = pts[i];
-    const nx = Math.round(x(t));
-    if (i + 1 < pts.length && Math.round(x(pts[i + 1][0])) === nx) continue;
+    const nx = Math.max(x0, Math.min(x1, x(t)));
+    if (i + 1 < pts.length && Math.round(x(pts[i + 1][0])) === Math.round(nx)) continue;
+    if (open) d += `H${nx.toFixed(1)}`;
     if (v == null) { open = false; continue; }
-    const ny = +y(v).toFixed(1);
-    if (!open) { d += `M${Math.max(nx, 0)} ${ny}`; open = true; }
-    else { d += `H${nx}`; if (ny !== lastY) d += `V${ny}`; }
-    lastX = nx; lastY = ny;
+    const ny = y(v).toFixed(1);
+    if (!open) { d += `M${nx.toFixed(1)} ${ny}`; open = true; }
+    else if (ny !== lastY) d += `V${ny}`;
+    lastY = ny;
+    lastX = nx;
   }
-  if (open && lastX < GRAPH_W) d += `H${GRAPH_W}`;
+  if (open && lastX < x1) d += `H${x1}`;
   return d;
 };
+
+// EMS-ESP units as HA shows them; anything else is shown as given.
+const UNIT_UK = { 'l/h': 'л/год', 'l/min': 'л/хв', 'L/h': 'л/год', 'L/min': 'л/хв' };
 
 // Temperatures from EMS-ESP come as 83 or 23.9: keep one decimal only when there is one.
 const fmtNum = (v, digits = 1) => (v == null ? NA : String(Math.round(v * 10 ** digits) / 10 ** digits));
@@ -133,6 +169,10 @@ const STYLES = `
     background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); font-size: 0.85rem; --mdc-icon-size: 16px; }
   .chip b { font-weight: 600; }
   .chip.warn { color: var(--warning-color, #ffa600); }
+  /* The error text can be long («Занизька напруга мережі»): this chip may wrap. */
+  .chip.err { max-width: 100%; box-sizing: border-box; flex-wrap: wrap; }
+  .chip .nw { white-space: nowrap; }
+  .chip.err b { overflow-wrap: anywhere; }
 
   .today { border-top: 1px solid var(--divider-color, #ddd); padding-top: 10px; }
   .today-title { font-size: 0.8rem; margin-bottom: 6px; }
@@ -144,23 +184,32 @@ const STYLES = `
   .stat .n:empty { display: none; }
 
   .graph { border-top: 1px solid var(--divider-color, #ddd); padding-top: 10px; margin-top: 10px; }
-  .graph-title { font-size: 0.8rem; margin-bottom: 6px; }
-  .plot { position: relative; height: 150px; margin-left: 28px; }
-  .plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  .plot path { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
-  .plot .grid { stroke: var(--divider-color, #ddd); stroke-width: 1px; }
-  .plot .dash { stroke-dasharray: 4 3; }
-  .ylab { position: absolute; left: -30px; width: 26px; text-align: right; transform: translateY(-50%); font-size: 0.7rem; }
-  .band { position: relative; height: 10px; margin: 4px 0 0 28px; border-radius: 2px; overflow: hidden; background: var(--divider-color, #ddd); }
-  .band svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .xlabs { position: relative; height: 16px; margin-left: 28px; font-size: 0.7rem; }
-  .xlab { position: absolute; top: 2px; transform: translateX(-50%); white-space: nowrap; }
-  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 0.75rem; }
-  .legend span { display: inline-flex; align-items: center; gap: 4px; }
-  .legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--c); }
-  .legend i.dash { border-top-style: dashed; }
-  .legend i.box { height: 8px; border: none; background: var(--c); border-radius: 2px; }
-  .graph.nodata .plot, .graph.nodata .band, .graph.nodata .xlabs { display: none; }
+  .pinfo { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 16px; font-size: 0.85rem; color: var(--secondary-text-color); margin-bottom: 6px; }
+  @container (max-width: 300px) { .pinfo { grid-template-columns: 1fr; } }
+  .pinfo .ptime { grid-column: 1 / -1; color: var(--primary-color); font-weight: 600; }
+  .pinfo div { display: flex; justify-content: space-between; gap: 8px; }
+  .pinfo [data-solo] { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; }
+  .pinfo [data-solo]:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); }
+  .pinfo .off { opacity: 0.35; }
+  .pinfo i, .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .pinfo b { color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .phint { font-size: 0.75rem; margin-bottom: 4px; }
+  /* touch-action: a finger moving sideways picks a moment, moving up/down still scrolls the dashboard. */
+  svg.chart { width: 100%; height: auto; display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  svg.chart text { fill: var(--secondary-text-color); font-size: 11px; font-family: inherit; }
+  svg.chart .grid { stroke: var(--divider-color, #ddd); stroke-width: 1; }
+  svg.chart .tick { stroke-dasharray: 2 4; }
+  svg.chart .track { fill: var(--divider-color, #ddd); }
+  svg.chart .cursor { stroke: var(--primary-color); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .graph-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-top: 4px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 0.75rem; }
+  .legend i { border-radius: 2px; }
+  /* Own full-width row; the buttons share it equally, whatever the card width. */
+  .ranges { display: flex; gap: 6px; width: 100%; }
+  .ranges button { flex: 1 1 0; min-width: 0; white-space: nowrap; font: inherit; font-size: 0.8rem; padding: 4px 2px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--divider-color, #ddd); background: none; color: var(--primary-text-color); }
+  .ranges button.on { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .graph.nodata .pinfo, .graph.nodata .phint, .graph.nodata svg.chart, .graph.nodata .legend { display: none; }
   .graph-msg { font-size: 0.8rem; padding: 8px 0; }
   .graph-msg:empty { display: none; }
 `;
@@ -172,7 +221,7 @@ class GasBoilerCard extends HTMLElement {
     }
     this._config = {
       title: 'Газовий котел',
-      graph_hours: 24, // 0 hides the graph
+      graph_hours: 6, // range shown first (1, 3, 6, 12 or 24 h); 0 hides the graph
       ...config,
     };
     // New config may name other entities: drop history loaded for the old ones.
@@ -183,6 +232,12 @@ class GasBoilerCard extends HTMLElement {
     this._graphError = false;
     this._loading = false;
     this._gen = (this._gen || 0) + 1;
+    const h = Number(this._config.graph_hours);
+    this._hours = RANGES.includes(h) ? h : RANGES.find((r) => r >= h) || HISTORY_HOURS;
+    this._solo = null;
+    this._selT = null;
+    this._geo = null;
+    this._pinfoHtml = '';
     // The visual editor calls setConfig on every keystroke, so the DOM is rebuilt from the new config.
     this._built = false;
     if (this._hass) this._render();
@@ -196,7 +251,7 @@ class GasBoilerCard extends HTMLElement {
 
   // Masonry view: units of 50 px, used only to balance columns.
   getCardSize() {
-    return 10; // with the graph
+    return 12; // with the graph
   }
 
   // Sections view: full width by default; at 6 of 12 columns the two blocks stack (container query).
@@ -236,6 +291,24 @@ class GasBoilerCard extends HTMLElement {
     return st.state;
   }
 
+  // Last error. Preferred: the text sensor of gas-boiler-packages (state = Ukrainian text from the
+  // Bosch table, attributes `code`, `approx_time`), so the card keeps no code table of its own.
+  // Fallback: the code in brackets of EMS-ESP's "--(2972) @uptime 1084183 - 1084183 min".
+  _errorText() {
+    const textSt = this._st('last_error_text');
+    if (textSt && !['unavailable', 'unknown', ''].includes(textSt.state)) {
+      const a = textSt.attributes;
+      const code = a.code != null && !String(textSt.state).includes(String(a.code)) ? `${a.code} — ` : '';
+      // approx_time is estimated from the boiler's uptime: it can only be late, so "≈".
+      const d = a.approx_time ? new Date(a.approx_time) : null;
+      const when = d && Number.isFinite(d.getTime()) ? ` (≈${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} ${hhmm(d)})` : '';
+      return `${code}${textSt.state}${when}`;
+    }
+    const err = this._text('last_error');
+    const m = err && err.match(/\((\w+)\)/);
+    return err == null ? NA : m ? m[1] : err;
+  }
+
   // Code from the status sensor's `code` attribute (-1 = no code), else from the service code sensor.
   _code() {
     const st = this._st('status');
@@ -264,6 +337,10 @@ class GasBoilerCard extends HTMLElement {
   _setClass(id, cls, on) {
     const el = this._el(id);
     if (el && el.classList.contains(cls) !== on) el.classList.toggle(cls, on);
+  }
+
+  _setClassEl(el, cls, on) {
+    if (el.classList.contains(cls) !== on) el.classList.toggle(cls, on);
   }
 
   _render() {
@@ -326,7 +403,9 @@ class GasBoilerCard extends HTMLElement {
             <div class="chip" data-key="heatblock"><ha-icon icon="mdi:thermometer"></ha-icon>Теплообмінник <b class="num" id="heatblock">${NA}</b></div>
             <div class="chip" data-key="pressure"><ha-icon icon="mdi:gauge"></ha-icon>Тиск <b class="num" id="pressure">${NA}</b></div>
             <div class="chip" data-key="dhw_priority"><ha-icon icon="mdi:priority-high"></ha-icon>Пріоритет ГВП <b id="prio">${NA}</b></div>
-            <div class="chip" id="err-chip" data-key="last_error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>Остання помилка <b class="num" id="err">${NA}</b></div>
+            <div class="chip" data-key="pump_modulation" data-optional><ha-icon icon="mdi:pump"></ha-icon>Насос <b class="num" id="pump">${NA}</b></div>
+            <div class="chip" data-key="pc0_flow" data-optional><ha-icon icon="mdi:waves-arrow-right"></ha-icon>Потік PC0 <b class="num" id="pc0">${NA}</b></div>
+            <div class="chip err" id="err-chip" data-key="${this._config.last_error_text ? 'last_error_text' : 'last_error'}"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span class="nw">Остання помилка</span><b class="num" id="err">${NA}</b></div>
           </div>
 
           <div class="today">
@@ -338,14 +417,14 @@ class GasBoilerCard extends HTMLElement {
             </div>
           </div>
           <div class="graph nodata" id="graph" hidden>
-            <div class="graph-title muted" id="graph-title"></div>
-            <div class="plot" id="plot">
-              <svg viewBox="0 0 ${GRAPH_W} ${GRAPH_H}" preserveAspectRatio="none"><g id="grid"></g><g id="lines"></g></svg>
-            </div>
-            <div class="band" id="band-wrap"><svg viewBox="0 0 ${GRAPH_W} 1" preserveAspectRatio="none" id="band"></svg></div>
-            <div class="xlabs" id="xlabs"></div>
+            <div class="pinfo" id="pinfo"></div>
+            <div class="phint muted" id="phint"></div>
+            <div id="chartbox"><svg class="chart" id="chart"></svg></div>
             <div class="graph-msg muted" id="graph-msg">Завантаження історії…</div>
-            <div class="legend muted" id="legend"></div>
+            <div class="graph-bottom">
+              <div class="legend muted" id="legend"></div>
+              <div class="ranges" id="ranges"></div>
+            </div>
           </div>
         </div>
       </ha-card>`;
@@ -353,6 +432,8 @@ class GasBoilerCard extends HTMLElement {
     this._el('title').textContent = this._config.title || '';
     for (const el of this.shadowRoot.querySelectorAll('[data-key]')) {
       const id = this._config[el.dataset.key];
+      // Items added in later versions stay hidden for a YAML without their key.
+      if (el.hasAttribute('data-optional')) el.hidden = !id;
       if (!id) continue;
       el.dataset.entity = id;
       el.tabIndex = 0;
@@ -425,13 +506,17 @@ class GasBoilerCard extends HTMLElement {
     // ----- chips -----
     this._setText('heatblock', fmtUnit(this._num('heatblock'), '°C'));
     this._setText('pressure', fmtUnit(this._num('pressure'), 'bar'));
+    const pump = this._num('pump_modulation');
+    this._setText('pump', pump == null ? NA : `${Math.round(pump)}%`);
+    const pc0 = this._num('pc0_flow');
+    const pc0St = this._st('pc0_flow');
+    const pc0Unit = pc0St && pc0St.attributes.unit_of_measurement;
+    this._setText('pc0', pc0 == null ? NA : pc0Unit ? `${fmtNum(pc0)} ${UNIT_UK[pc0Unit] || pc0Unit}` : fmtNum(pc0));
     const prio = this._bool('dhw_priority');
     this._setText('prio', prio == null ? NA : prio ? 'увімк.' : 'вимк.');
     // EMS-ESP: "--(2972) @uptime 1084183 - 1084183 min"; the number in brackets is the code,
     // the full text (with when it happened) is in the entity's dialog.
-    const err = this._text('last_error');
-    const m = err && err.match(/\((\w+)\)/);
-    this._setText('err', err == null ? NA : m ? m[1] : err);
+    this._setText('err', this._errorText());
 
     // ----- today -----
     this._setText('t-heat', fmtHours(this._num('heating_time_today')));
@@ -455,35 +540,65 @@ class GasBoilerCard extends HTMLElement {
     if (!(Number(c.graph_hours) > 0)) return null;
     const series = SERIES.filter((s) => c[s.key]);
     if (!series.length) return null;
-    return { series, band: !!c.service_code };
+    return { series, extra: EXTRA.filter((s) => c[s.key]), band: !!c.service_code };
   }
 
   _buildGraph() {
     const g = this._graphKeys();
     this._el('graph').hidden = !g;
     if (!g) return;
-    this._el('graph-title').textContent = `За ${Number(this._config.graph_hours)} год`;
-    this._el('band-wrap').hidden = !g.band;
-    // Static legend; colours are constants, labels are ours, so innerHTML is safe here.
-    this._el('legend').innerHTML =
-      g.series.map((s) => `<span><i class="${s.dash ? 'dash' : ''}" style="--c:${s.color}"></i>${s.label}</span>`).join('') +
-      (g.band ? BAND.map((b) => `<span><i class="box" style="--c:${b.color}"></i>${b.label}</span>`).join('') : '');
-    this._el('lines').innerHTML = g.series
-      .map((s) => `<path id="ln-${s.key}" class="${s.dash ? 'dash' : ''}" style="stroke:${s.color}"/>`)
-      .join('');
+    // Our own labels and constant colours only, so innerHTML is safe here.
+    this._el('ranges').innerHTML = RANGES.map((h) => `<button data-h="${h}">${h} год</button>`).join('');
+    this._el('legend').innerHTML = g.band
+      ? BAND.map((b) => `<span><i style="background:${b.color}"></i>${b.label}</span>`).join('')
+      : '';
+    // The elements are new after every build, so the listeners are too.
+    const box = this._el('chartbox');
+    if (this._ro) this._ro.disconnect();
+    if (window.ResizeObserver) {
+      this._ro = new ResizeObserver(() => {
+        const w = Math.round(box.clientWidth);
+        if (w > 0 && w !== this._cw) {
+          this._cw = w;
+          this._drawGraph();
+        }
+      });
+      this._ro.observe(box);
+    }
+    box.addEventListener('pointerdown', (e) => this._pick(e));
+    box.addEventListener('pointermove', (e) => this._pick(e));
+    // Mouse: leaving the chart shows "now" again. Touch: the picked moment stays until tapped elsewhere.
+    box.addEventListener('pointerleave', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      this._selT = null;
+      this._showPoint();
+    });
+    this._el('pinfo').addEventListener('click', (e) => {
+      const item = e.target.closest('[data-solo]');
+      if (!item) return;
+      this._solo = this._solo === item.dataset.solo ? null : item.dataset.solo;
+      this._drawGraph();
+    });
+    this._el('ranges').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-h]');
+      if (!b) return;
+      this._hours = Number(b.dataset.h);
+      this._selT = null;
+      this._drawGraph();
+    });
   }
 
-  // Loads the whole window once (history/history_during_period, as the HA frontend's fetchDateWS),
-  // then live states are appended from set hass, and every 30 min the window is reloaded.
+  // Loads the last 24 h once (history/history_during_period, as the HA frontend's fetchDateWS),
+  // then live states are appended from set hass, and every 30 min it is reloaded.
   async _loadHistory() {
     const g = this._graphKeys();
     if (!g || this._loading || !this._hass.callWS) return;
     this._loading = true;
     const gen = this._gen;
-    const keys = [...g.series.map((s) => s.key), ...(g.band ? ['service_code'] : [])];
+    const keys = [...g.series, ...g.extra].map((s) => s.key).concat(g.band ? ['service_code'] : []);
     const ids = [...new Set(keys.map((k) => this._config[k]))];
     const end = new Date();
-    const start = new Date(end.getTime() - Number(this._config.graph_hours) * 3600 * 1000);
+    const start = new Date(end.getTime() - HISTORY_HOURS * 3600 * 1000);
     try {
       const res = await this._hass.callWS({
         type: 'history/history_during_period',
@@ -531,6 +646,7 @@ class GasBoilerCard extends HTMLElement {
       if (Number.isFinite(t) && (!last || t > last[0])) pts.push([t, parseNum(st.state)]);
     }
     if (Date.now() - this._drawnAt > LIVE_REDRAW_MS) this._drawGraph();
+    else if (this._selT == null) this._showPoint(); // "now" values follow the live states
   }
 
   _drawGraph() {
@@ -539,29 +655,37 @@ class GasBoilerCard extends HTMLElement {
     this._drawnAt = Date.now();
     this._setText('graph-msg', this._graphError ? 'Історія недоступна' : this._hist ? '' : 'Завантаження історії…');
     this._setClass('graph', 'nodata', !this._hist);
+    for (const b of this._el('ranges').children) this._setClassEl(b, 'on', Number(b.dataset.h) === this._hours);
     if (!this._hist) return;
+
+    const W = this._cw || this._el('chartbox').clientWidth || 400;
     const t1 = Date.now();
-    const t0 = t1 - Number(this._config.graph_hours) * 3600 * 1000;
-    const x = (t) => ((t - t0) / (t1 - t0)) * GRAPH_W;
+    const t0 = t1 - this._hours * 3600 * 1000;
+    const pw = W - CH.l - CH.r;
+    const ph = CH.h - CH.t - CH.b;
+    const X = (t) => CH.l + ((t - t0) / (t1 - t0)) * pw;
+    this._geo = { t0, t1, pw, w: W };
+    if (this._selT != null && this._selT < t0) this._selT = null;
 
-    // Keep the last point before the window: it is the value at the window start.
-    const clip = (pts) => {
-      let i = pts.findIndex((p) => p[0] >= t0);
-      if (i < 0) i = pts.length;
-      const out = pts.slice(Math.max(0, i - 1));
-      if (out.length && out[0][0] < t0) out[0] = [t0, out[0][1]];
-      return out;
+    const visible = g.series.filter((s) => !this._solo || this._solo === s.key);
+    const temps = visible.filter((s) => s.axis === 't');
+    const pcts = visible.filter((s) => s.axis === 'p');
+
+    // °C range from the visible lines in the window, in steps of 10 °C, at least 20 °C high.
+    // A setpoint of 0 means "no demand", not a temperature: it is not drawn.
+    const inWin = (pts) => pts.slice(Math.max(0, idxAt(pts, t0)));
+    const cleaned = (s) => {
+      const pts = inWin(this._hist[s.key] || []);
+      return s.key === 'flow_setpoint' ? pts.map(([t, v]) => [t, v != null && v <= 0 ? null : v]) : pts;
     };
-
-    // Y range from the data, in steps of 10 °C, at least 20 °C high.
     let lo = Infinity;
     let hi = -Infinity;
-    const lines = {};
-    for (const s of g.series) {
-      lines[s.key] = clip(this._hist[s.key] || []);
-      for (const [, v] of lines[s.key]) {
-        // A setpoint of 0 means "no demand", not a temperature: keep it out of the range.
-        if (v == null || (s.key === 'flow_setpoint' && v <= 0)) continue;
+    const data = {};
+    for (const s of visible) {
+      data[s.key] = cleaned(s);
+      if (s.axis !== 't') continue;
+      for (const [, v] of data[s.key]) {
+        if (v == null) continue;
         lo = Math.min(lo, v);
         hi = Math.max(hi, v);
       }
@@ -570,56 +694,122 @@ class GasBoilerCard extends HTMLElement {
     lo = Math.floor(lo / 10) * 10;
     hi = Math.ceil(hi / 10) * 10;
     if (hi - lo < 20) hi = lo + 20;
-    const y = (v) => GRAPH_H - ((Math.min(Math.max(v, lo), hi) - lo) / (hi - lo)) * GRAPH_H;
+    const YT = (v) => CH.t + ((hi - Math.min(Math.max(v, lo), hi)) / (hi - lo)) * ph;
+    const YP = (v) => CH.t + ((100 - Math.min(Math.max(v, 0), 100)) / 100) * ph;
 
-    for (const s of g.series) {
-      const pts = s.key === 'flow_setpoint' ? lines[s.key].map(([t, v]) => [t, v != null && v <= 0 ? null : v]) : lines[s.key];
-      this._el(`ln-${s.key}`).setAttribute('d', stepPath(pts, x, y));
-    }
-
-    // Grid lines and °C labels.
+    let svg = '';
+    // Grid follows the °C axis; the % axis gets its own labels on the right at 0/25/50/75/100.
     const step = hi - lo > 60 ? 20 : 10;
-    let grid = '';
-    let ylabs = '';
-    for (let v = lo; v <= hi; v += step) {
-      const yy = y(v).toFixed(1);
-      grid += `<path class="grid" d="M0 ${yy}H${GRAPH_W}"/>`;
-      ylabs += `<div class="ylab muted num" style="top:${(yy / GRAPH_H) * 100}%">${v}°</div>`;
+    if (temps.length) {
+      for (let v = lo; v <= hi; v += step) {
+        const y = YT(v).toFixed(1);
+        svg += `<line class="grid" x1="${CH.l}" x2="${W - CH.r}" y1="${y}" y2="${y}"/><text x="${CH.l - 6}" y="${+y + 5}" text-anchor="end">${v}°</text>`;
+      }
     }
-    this._el('grid').innerHTML = grid;
-    this._el('plot').querySelectorAll('.ylab').forEach((el) => el.remove());
-    this._el('plot').insertAdjacentHTML('beforeend', ylabs);
+    if (pcts.length) {
+      for (let v = 0; v <= 100; v += 25) {
+        const y = YP(v).toFixed(1);
+        if (!temps.length) svg += `<line class="grid" x1="${CH.l}" x2="${W - CH.r}" y1="${y}" y2="${y}"/>`;
+        svg += `<text x="${W - CH.r + 6}" y="${+y + 5}">${v}%</text>`;
+      }
+    }
 
-    // Time labels at full hours, every 6 h for 24 h (every 3 h for short windows).
-    const hours = Number(this._config.graph_hours);
-    const every = hours > 12 ? 6 : 3;
-    let xl = '';
+    // Time labels on round times: the smallest step that leaves ~48 px per "HH:MM" on this width.
+    const pxPerMin = pw / (this._hours * 60);
+    const stepMin = [15, 30, 60, 120, 180, 240, 360].find((m) => m * pxPerMin >= 48) || 360;
+    // Start at local midnight and step to the first tick after t0: ticks land on 00:00, 03:00, ...
+    // (rounding only the minutes never reaches a 3 h boundary).
     const d = new Date(t0);
-    d.setMinutes(0, 0, 0);
-    for (d.setHours(d.getHours() + 1); d.getTime() < t1; d.setHours(d.getHours() + 1)) {
-      if (d.getHours() % every) continue;
-      const pct = (x(d.getTime()) / GRAPH_W) * 100;
-      if (pct < 4 || pct > 96) continue;
-      xl += `<div class="xlab muted num" style="left:${pct}%">${String(d.getHours()).padStart(2, '0')}:00</div>`;
+    d.setHours(0, 0, 0, 0);
+    while (d.getTime() < t0) d.setMinutes(d.getMinutes() + stepMin);
+    for (; d.getTime() <= t1; d.setMinutes(d.getMinutes() + stepMin)) {
+      const x = X(d.getTime());
+      if (x < CH.l + 15 || x > W - CH.r - 15) continue;
+      svg += `<line class="grid tick" x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${CH.t}" y2="${CH.t + ph}"/>`;
+      svg += `<text x="${x.toFixed(1)}" y="${CH.h - 6}" text-anchor="middle">${hhmm(d)}</text>`;
     }
-    this._el('xlabs').innerHTML = xl;
 
-    // Status band: one rect per run of the same code; unknown/unavailable stays empty (grey track).
+    for (const s of visible) {
+      const yf = s.axis === 't' ? YT : YP;
+      const width = s.axis === 'p' ? 1.2 : 1.8;
+      const dash = s.dash ? ' stroke-dasharray="5 3"' : '';
+      svg += `<path d="${stepPath(data[s.key], X, yf, CH.l, W - CH.r)}" fill="none" stroke="${s.color}" stroke-width="${width}" stroke-linejoin="round"${dash}/>`;
+    }
+
+    // Status band: one rect per run of the same code; unknown/unavailable stays as the grey track.
     if (g.band) {
-      const pts = clip(this._hist.service_code || []);
-      let rects = '';
+      const by = CH.t + ph + 6;
+      svg += `<rect class="track" x="${CH.l}" y="${by}" width="${pw}" height="${BAND_H}" rx="2"/>`;
+      const pts = inWin(this._hist.service_code || []);
       for (let i = 0; i < pts.length; i++) {
-        const [t, v] = pts[i];
+        const v = pts[i][1];
         if (v == null) continue;
         let j = i;
         while (j + 1 < pts.length && pts[j + 1][1] === v) j++;
-        const xa = x(t);
-        const xb = j + 1 < pts.length ? x(pts[j + 1][0]) : GRAPH_W;
-        rects += `<rect x="${xa.toFixed(1)}" y="0" width="${Math.max(xb - xa, 0.5).toFixed(1)}" height="1" fill="${bandColor(Math.round(v))}"/>`;
+        const xa = Math.max(CH.l, X(pts[i][0]));
+        const xb = j + 1 < pts.length ? X(pts[j + 1][0]) : W - CH.r;
+        if (xb > xa) svg += `<rect x="${xa.toFixed(1)}" y="${by}" width="${Math.max(xb - xa, 0.6).toFixed(1)}" height="${BAND_H}" fill="${bandOf(Math.round(v)).color}"/>`;
         i = j;
       }
-      this._el('band').innerHTML = rects;
     }
+    svg += `<line class="cursor" id="cursor" x1="0" x2="0" y1="${CH.t}" y2="${CH.t + ph + (g.band ? 6 + BAND_H : 0)}" visibility="hidden"/>`;
+    const chart = this._el('chart');
+    chart.setAttribute('viewBox', `0 0 ${W} ${CH.h}`);
+    chart.innerHTML = svg;
+    this._showPoint();
+  }
+
+  // Cursor x → time. Any point of the chart picks; vertical scrolling still works (touch-action).
+  _pick(e) {
+    if (!this._geo) return;
+    const r = this._el('chart').getBoundingClientRect();
+    const vx = ((e.clientX - r.left) / r.width) * this._geo.w;
+    const f = Math.min(Math.max((vx - CH.l) / this._geo.pw, 0), 1);
+    this._selT = this._geo.t0 + f * (this._geo.t1 - this._geo.t0);
+    this._showPoint();
+  }
+
+  // Values at the picked moment (or now) above the chart, like the power profile of deye-flow-card.
+  _showPoint() {
+    const g = this._graphKeys();
+    if (!g || !this._hist || !this._geo) return;
+    const sel = this._selT;
+    const t = sel == null ? Date.now() : sel;
+    const cursor = this._el('cursor');
+    if (cursor) {
+      if (sel == null) cursor.setAttribute('visibility', 'hidden');
+      else {
+        const x = (CH.l + ((sel - this._geo.t0) / (this._geo.t1 - this._geo.t0)) * this._geo.pw).toFixed(1);
+        cursor.setAttribute('x1', x);
+        cursor.setAttribute('x2', x);
+        cursor.setAttribute('visibility', 'visible');
+      }
+    }
+    const fmt = (s, v) => {
+      if (v == null) return NA;
+      if (s.unit === '%') return `${Math.round(v)}%`;
+      if (s.unit) return `${fmtNum(v)} ${s.unit}`;
+      const st = this._st(s.key);
+      const u = st && st.attributes.unit_of_measurement;
+      return u ? `${fmtNum(v)} ${UNIT_UK[u] || u}` : fmtNum(v);
+    };
+    let status = '';
+    if (g.band) {
+      const code = valueAt(this._hist.service_code, t);
+      const b = code == null ? null : bandOf(Math.round(code));
+      status = b ? ` · <i style="background:${b.color}"></i>${b.label}${b.code == null ? ` (${Math.round(code)})` : ''}` : ` · ${NA}`;
+    }
+    const off = (k) => (this._solo && this._solo !== k ? ' off' : '');
+    const html =
+      `<span class="ptime">${sel == null ? 'Зараз' : hhmm(new Date(sel))}${status}</span>` +
+      g.series.map((s) => `<div data-solo="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${fmt(s, valueAt(this._hist[s.key], t))}</b></div>`).join('') +
+      g.extra.map((s) => `<div><span><i style="background:${s.color}"></i>${s.label}</span><b>${fmt(s, valueAt(this._hist[s.key], t))}</b></div>`).join('');
+    // set hass comes often; rewrite the readout only when its text changed.
+    if (html !== this._pinfoHtml) {
+      this._pinfoHtml = html;
+      this._el('pinfo').innerHTML = html;
+    }
+    this._setText('phint', this._solo ? 'Показано одну лінію. Натисни на неї ще раз, щоб повернути всі.' : 'Натисни на назву, щоб показати лише цю лінію.');
   }
 }
 

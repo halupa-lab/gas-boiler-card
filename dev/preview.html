@@ -84,6 +84,8 @@
     link: 'binary_sensor.boiler_08_status',
     flame: 'binary_sensor.boiler_burngas',
     burner_power: 'sensor.boiler_curburnpow',
+    pump_modulation: 'sensor.boiler_heatingpumpmod',
+    pc0_flow: 'sensor.boiler_pc0flow',
     heating_active: 'binary_sensor.boiler_heatingactive',
     flow: 'sensor.boiler_curflowtemp',
     flow_setpoint: 'number.boiler_selflowtemp',
@@ -95,6 +97,7 @@
     dhw_3wayvalve: 'binary_sensor.boiler_dhw_3wayvalve',
     dhw_priority: 'switch.boiler_dhw_dhwprio',
     last_error: 'sensor.boiler_lastcode',
+    last_error_text: 'sensor.gas_boiler_last_error',
     heating_time_today: 'sensor.gas_boiler_heating_time_today',
     dhw_time_today: 'sensor.gas_boiler_dhw_time_today',
     pause_time_today: 'sensor.gas_boiler_pause_time_today',
@@ -120,6 +123,7 @@
     'Невідомий код 999, полум\'я, клапан ГВП': { code: 999, text: 'Код 999', flame: 'on', valve: 'on', heat: 'off', charging: 'on', power: 50, flow: 70, flowSet: 75, dhw: 40 },
     'Немає зв\'язку': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 42, flow: 55, flowSet: 58, dhw: 52.4, link: 'off' },
     'Усе unavailable': { all: 'unavailable' },
+    'Без сенсора тексту помилки': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, noErrText: true },
     'Історія: повільно': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, history: 'slow' },
     'Історія: помилка': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, history: 'fail' },
   };
@@ -147,7 +151,10 @@
       const target = code === 200 ? 56 : code === 201 ? 80 : code === 204 ? 50 : 32;
       flow += (target - flow) * 0.15;
       const set = code === 200 ? 58 : code === 201 ? 82 : code === 204 ? 55 : 0;
-      const row = { [CONFIG.flow]: flow.toFixed(1), [CONFIG.flow_setpoint]: set, [CONFIG.heatblock]: (flow + 3).toFixed(1),
+      const burner = code === 200 || code === 201 ? Math.round(Math.max(13, Math.min(70, (target - flow) * 4 + 20))) : 0;
+      const pump = code === 203 ? 0 : code === 201 ? 100 : 60;
+      const row = { [CONFIG.burner_power]: burner, [CONFIG.pump_modulation]: pump, [CONFIG.pc0_flow]: pump ? (pump * 9).toFixed(0) : 0,
+        [CONFIG.flow]: flow.toFixed(1), [CONFIG.flow_setpoint]: set, [CONFIG.heatblock]: (flow + 3).toFixed(1),
         [CONFIG.dhw_temp]: tank.toFixed(1), [CONFIG.service_code]: code };
       if (h > 13 && h < 13.3) for (const k of Object.keys(row)) row[k] = 'unavailable'; // gateway restart
       for (const id of msg.entity_ids) {
@@ -169,16 +176,20 @@
     const s = { ...BASE, ...s0 };
     const st = (v, attributes = {}) => ({ state: s.all || (v == null ? 'unknown' : String(v)), attributes });
     const c = CONFIG;
-    return { callWS, states: {
+    const states = {
       [c.status]: st(s.text || TEXTS[s.code] || `Код ${s.code}`, { code: s.all ? '-1' : String(s.code), service_code: '--' }),
       [c.service_code]: st(s.code),
-      [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.heating_active]: st(s.heat),
+      [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.pump_modulation]: st(s.pump ?? 60), [c.pc0_flow]: st(s.pc0 ?? 540, { unit_of_measurement: 'l/h' }), [c.heating_active]: st(s.heat),
       [c.flow]: st(s.flow), [c.flow_setpoint]: st(s.flowSet), [c.heatblock]: st(s.heatblock), [c.pressure]: st(s.pressure),
       [c.dhw_temp]: st(s.dhw), [c.dhw_setpoint]: st(s.dhwSet), [c.dhw_charging]: st(s.charging), [c.dhw_3wayvalve]: st(s.valve),
       [c.dhw_priority]: st(s.prio), [c.last_error]: st(s.lastError),
       [c.heating_time_today]: st(s.tHeat), [c.dhw_time_today]: st(s.tDhw), [c.pause_time_today]: st(s.tPause),
       [c.dhw_count_today]: st(s.nDhw), [c.pause_count_today]: st(s.nPause),
-    } };
+      [c.last_error_text]: st('Занизька напруга мережі', { code: 2972, approx_time: '2026-11-29T14:20:00+02:00', raw: s.lastError }),
+    };
+    // Packages without the error text sensor yet: the card falls back to the code from lastcode.
+    if (s.noErrText) delete states[c.last_error_text];
+    return { callWS, states };
   };
 
   // One card; the buttons only change its container width, like resizing a dashboard column.

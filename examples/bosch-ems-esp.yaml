@@ -6,6 +6,8 @@ service_code: sensor.boiler_servicecodenumber
 link: binary_sensor.boiler_08_status
 flame: binary_sensor.boiler_burngas
 burner_power: sensor.boiler_curburnpow
+pump_modulation: sensor.boiler_heatingpumpmod
+pc0_flow: sensor.boiler_pc0flow
 heating_active: binary_sensor.boiler_heatingactive
 flow: sensor.boiler_curflowtemp
 flow_setpoint: number.boiler_selflowtemp
@@ -17,6 +19,7 @@ dhw_charging: binary_sensor.boiler_dhw_charging
 dhw_3wayvalve: binary_sensor.boiler_dhw_3wayvalve
 dhw_priority: switch.boiler_dhw_dhwprio
 last_error: sensor.boiler_lastcode
+last_error_text: sensor.gas_boiler_last_error
 heating_time_today: sensor.gas_boiler_heating_time_today
 dhw_time_today: sensor.gas_boiler_dhw_time_today
 pause_time_today: sensor.gas_boiler_pause_time_today
