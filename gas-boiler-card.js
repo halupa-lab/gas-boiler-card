@@ -109,8 +109,9 @@ const stepPath = (pts, x, y, x0, x1) => {
 // EMS-ESP units as HA shows them; anything else is shown as given.
 const UNIT_UK = { 'l/h': 'л/год', 'l/min': 'л/хв', 'L/h': 'л/год', 'L/min': 'л/хв' };
 
-// Temperatures from EMS-ESP come as 83 or 23.9: keep one decimal only when there is one.
-const fmtNum = (v, digits = 1) => (v == null ? NA : String(Math.round(v * 10 ** digits) / 10 ** digits));
+// Always the same number of decimals: EMS-ESP sends 65 next to 67.1, and "65" beside "67.1"
+// looks uneven. Temperatures and pressure: 1 decimal; flow and %: whole numbers.
+const fmtNum = (v, digits = 1) => (v == null ? NA : v.toFixed(digits));
 const fmtUnit = (v, unit, digits) => (v == null ? NA : `${fmtNum(v, digits)} ${unit}`);
 
 // history_stats gives hours as a decimal (2.68); minutes are easier to read at a glance.
@@ -531,7 +532,7 @@ class GasBoilerCard extends HTMLElement {
     const pc0 = this._num('pc0_flow');
     const pc0St = this._st('pc0_flow');
     const pc0Unit = pc0St && pc0St.attributes.unit_of_measurement;
-    this._setText('pc0', pc0 == null ? NA : pc0Unit ? `${fmtNum(pc0)} ${UNIT_UK[pc0Unit] || pc0Unit}` : fmtNum(pc0));
+    this._setText('pc0', pc0 == null ? NA : pc0Unit ? `${fmtNum(pc0, 0)} ${UNIT_UK[pc0Unit] || pc0Unit}` : fmtNum(pc0, 0));
     // EMS-ESP: "--(2972) @uptime 1084183 - 1084183 min"; the number in brackets is the code,
     // the full text (with when it happened) is in the entity's dialog.
     this._setText('err', this._errorText());
@@ -918,7 +919,7 @@ class GasBoilerCard extends HTMLElement {
       if (s.unit) return `${fmtNum(v)} ${s.unit}`;
       const st = this._st(s.key);
       const u = st && st.attributes.unit_of_measurement;
-      return u ? `${fmtNum(v)} ${UNIT_UK[u] || u}` : fmtNum(v);
+      return u ? `${fmtNum(v, 0)} ${UNIT_UK[u] || u}` : fmtNum(v, 0);
     };
     // Status at the cursor: colour of its band, words from the status sensor's history
     // («Програма оптимізації», «Код 283»); without them the band name and the code.
