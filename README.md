@@ -14,6 +14,7 @@ One JavaScript file, no build step, no dependencies. **Read-only:** the card nev
 - Heat block °C, system pressure, DHW priority on / off, last error code.
 - «Немає зв'язку з котлом» when the link sensor is off or unavailable; the values below are faded (they are the last ones received).
 - Today: time in heating (200), DHW (201) and pause (204), and the number of DHW and pause periods.
+- Graph for the last 24 hours: flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on one °C axis, and a coloured status band under it: heating (200), DHW (201), pause (204), standby (203), other. Gaps mean no data.
 - `unavailable` / `unknown` / missing values are shown as «—», never as 0.
 - Light and dark theme follow the Home Assistant theme.
 
@@ -47,13 +48,17 @@ Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card w
 | `last_error` | no | Last error; for EMS-ESP text like `--(2972) @uptime …` the code in brackets is shown |
 | `heating_time_today` / `dhw_time_today` / `pause_time_today` | no | Hours today (e.g. `history_stats`) |
 | `dhw_count_today` / `pause_count_today` | no | Number of periods today |
+| `graph_hours` | no | Hours shown in the graph. Default `24`; `0` hides the graph. The graph uses `flow`, `flow_setpoint`, `heatblock`, `dhw_temp` (those that are set) and `service_code` for the status band |
 | `title` | no | Card title; `''` hides it. Default «Газовий котел» |
 
 Codes used for the big line: 200 heating, 201 DHW tank, 203 standby, 204 pause (Bosch service codes). Any other code shows the status sensor's text.
 
+The graph reads the Home Assistant recorder (`history/history_during_period`, the same call the history panel uses) once when the card opens, adds new states live and reloads every 30 minutes. It only reads; nothing is written.
+
 ## Troubleshooting
 
 - **Card not found after install or update**: reload the browser page (in the companion app, close and reopen it).
+- **Graph says «Історія недоступна»**: the recorder did not answer; the browser console has the error. The rest of the card works without it.
 - **Which version is loaded**: the browser console shows `gas-boiler-card X.Y.Z` when the card loads.
 
 ## Development

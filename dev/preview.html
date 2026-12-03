@@ -120,14 +120,56 @@
     'Невідомий код 999, полум\'я, клапан ГВП': { code: 999, text: 'Код 999', flame: 'on', valve: 'on', heat: 'off', charging: 'on', power: 50, flow: 70, flowSet: 75, dhw: 40 },
     'Немає зв\'язку': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 42, flow: 55, flowSet: 58, dhw: 52.4, link: 'off' },
     'Усе unavailable': { all: 'unavailable' },
+    'Історія: повільно': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, history: 'slow' },
+    'Історія: помилка': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, history: 'fail' },
   };
   const WIDTHS = [320, 450, 600];
+
+  // Fake 24 h of boiler history, one sample a minute, in the compressed format of
+  // history/history_during_period: { entity_id: [{ s, lu }] }, lu in seconds.
+  // Mornings: long DHW (201) blocks after hot water use, otherwise heating with short pauses.
+  const genHistory = (msg) => {
+    const t0 = Date.parse(msg.start_time);
+    const t1 = Date.parse(msg.end_time);
+    const out = Object.fromEntries(msg.entity_ids.map((id) => [id, []]));
+    let flow = 40, tank = 60, code = 200, left = 0;
+    for (let t = t0; t <= t1; t += 60000) {
+      const h = new Date(t).getHours() + new Date(t).getMinutes() / 60;
+      if (left-- <= 0) {
+        if (code === 201 || code === 204) { code = 200; left = 35 + Math.random() * 20; }
+        else if (tank < 50) { code = 201; left = 30 + Math.random() * 15; }
+        else if (h > 23 || h < 5) { code = 203; left = 60; }
+        else { code = 204; left = 4; }
+      }
+      if ((h > 6.9 && h < 7.0) || (h > 20.5 && h < 20.6)) tank -= 2.5; // showers
+      tank -= 0.02;
+      if (code === 201) tank = Math.min(66, tank + 0.9);
+      const target = code === 200 ? 56 : code === 201 ? 80 : code === 204 ? 50 : 32;
+      flow += (target - flow) * 0.15;
+      const set = code === 200 ? 58 : code === 201 ? 82 : code === 204 ? 55 : 0;
+      const row = { [CONFIG.flow]: flow.toFixed(1), [CONFIG.flow_setpoint]: set, [CONFIG.heatblock]: (flow + 3).toFixed(1),
+        [CONFIG.dhw_temp]: tank.toFixed(1), [CONFIG.service_code]: code };
+      if (h > 13 && h < 13.3) for (const k of Object.keys(row)) row[k] = 'unavailable'; // gateway restart
+      for (const id of msg.entity_ids) {
+        const arr = out[id];
+        const v = String(row[id]);
+        if (!arr.length || arr[arr.length - 1].s !== v) arr.push({ s: v, lu: t / 1000 });
+      }
+    }
+    return out;
+  };
+  let historyMode = 'ok';
+  const callWS = (msg) => {
+    console.info('callWS', msg.type, msg.entity_ids.length, 'entities');
+    if (historyMode === 'fail') return Promise.reject({ code: 'unknown_command', message: 'stub' });
+    return new Promise((r) => setTimeout(() => r(genHistory(msg)), historyMode === 'slow' ? 3000 : 200));
+  };
 
   const hassFor = (s0) => {
     const s = { ...BASE, ...s0 };
     const st = (v, attributes = {}) => ({ state: s.all || (v == null ? 'unknown' : String(v)), attributes });
     const c = CONFIG;
-    return { states: {
+    return { callWS, states: {
       [c.status]: st(s.text || TEXTS[s.code] || `Код ${s.code}`, { code: s.all ? '-1' : String(s.code), service_code: '--' }),
       [c.service_code]: st(s.code),
       [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.heating_active]: st(s.heat),
@@ -160,7 +202,11 @@
   setWidth(450);
 
   // HA passes a NEW hass object on every change; do the same so update paths are exercised.
-  const show = (name) => (card.hass = hassFor(SCENARIOS[name]));
+  const show = (name) => {
+    historyMode = SCENARIOS[name].history || 'ok';
+    card.setConfig(CONFIG); // drops loaded history, so every scenario loads it again
+    card.hass = hassFor(SCENARIOS[name]);
+  };
   // Real HA opens the more-info dialog on this event; here it is only logged.
   document.addEventListener('hass-more-info', (e) => console.info('hass-more-info', e.detail.entityId));
   for (const name of Object.keys(SCENARIOS)) {

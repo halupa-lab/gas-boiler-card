@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.1.0';
+const CARD_VERSION = '0.2.0';
 const CARD_TAG = 'gas-boiler-card';
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
@@ -17,6 +17,55 @@ const MODES = {
 };
 
 const NA = '—';
+
+// Graph lines, all on one °C axis. Keys are card config keys.
+const SERIES = [
+  { key: 'flow', label: 'Подача', color: '#ff7043' },
+  { key: 'flow_setpoint', label: 'Задана подача', color: '#ff7043', dash: true },
+  { key: 'heatblock', label: 'Теплообмінник', color: '#ab47bc' },
+  { key: 'dhw_temp', label: 'Бак ГВП', color: '#4aa8ff' },
+];
+
+// Status band under the graph, by service code; anything else is "other".
+const BAND = [
+  { code: 200, label: 'Опалення', color: '#ff7043' },
+  { code: 201, label: 'ГВП', color: '#4aa8ff' },
+  { code: 204, label: 'Пауза', color: '#f5b400' },
+  { code: 203, label: 'Очікування', color: '#9e9e9e' },
+  { code: null, label: 'Інше', color: '#8f6bff' },
+];
+const bandColor = (code) => (BAND.find((b) => b.code === code) || BAND[BAND.length - 1]).color;
+
+const HISTORY_REFETCH_MS = 30 * 60 * 1000; // full reload: trims the window and fixes missed updates
+const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a second in a busy house
+const GRAPH_W = 1000;                       // viewBox units; the SVG is stretched to the card
+const GRAPH_H = 100;
+
+const parseNum = (s) => {
+  const v = parseFloat(s);
+  return Number.isFinite(v) ? v : null;
+};
+
+// Step path (sensor values hold until the next change) in viewBox units; null breaks the line.
+// Points are first thinned to one per x unit (last wins): ~1000 steps are plenty for the width.
+const stepPath = (pts, x, y) => {
+  let d = '';
+  let open = false;
+  let lastX = null;
+  let lastY = null;
+  for (let i = 0; i < pts.length; i++) {
+    const [t, v] = pts[i];
+    const nx = Math.round(x(t));
+    if (i + 1 < pts.length && Math.round(x(pts[i + 1][0])) === nx) continue;
+    if (v == null) { open = false; continue; }
+    const ny = +y(v).toFixed(1);
+    if (!open) { d += `M${Math.max(nx, 0)} ${ny}`; open = true; }
+    else { d += `H${nx}`; if (ny !== lastY) d += `V${ny}`; }
+    lastX = nx; lastY = ny;
+  }
+  if (open && lastX < GRAPH_W) d += `H${GRAPH_W}`;
+  return d;
+};
 
 // Temperatures from EMS-ESP come as 83 or 23.9: keep one decimal only when there is one.
 const fmtNum = (v, digits = 1) => (v == null ? NA : String(Math.round(v * 10 ** digits) / 10 ** digits));
@@ -93,6 +142,27 @@ const STYLES = `
   .stat .v { font-weight: 700; font-size: 0.95rem; }
   .stat .n { font-size: 0.75rem; }
   .stat .n:empty { display: none; }
+
+  .graph { border-top: 1px solid var(--divider-color, #ddd); padding-top: 10px; margin-top: 10px; }
+  .graph-title { font-size: 0.8rem; margin-bottom: 6px; }
+  .plot { position: relative; height: 150px; margin-left: 28px; }
+  .plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .plot path { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+  .plot .grid { stroke: var(--divider-color, #ddd); stroke-width: 1px; }
+  .plot .dash { stroke-dasharray: 4 3; }
+  .ylab { position: absolute; left: -30px; width: 26px; text-align: right; transform: translateY(-50%); font-size: 0.7rem; }
+  .band { position: relative; height: 10px; margin: 4px 0 0 28px; border-radius: 2px; overflow: hidden; background: var(--divider-color, #ddd); }
+  .band svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .xlabs { position: relative; height: 16px; margin-left: 28px; font-size: 0.7rem; }
+  .xlab { position: absolute; top: 2px; transform: translateX(-50%); white-space: nowrap; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 0.75rem; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--c); }
+  .legend i.dash { border-top-style: dashed; }
+  .legend i.box { height: 8px; border: none; background: var(--c); border-radius: 2px; }
+  .graph.nodata .plot, .graph.nodata .band, .graph.nodata .xlabs { display: none; }
+  .graph-msg { font-size: 0.8rem; padding: 8px 0; }
+  .graph-msg:empty { display: none; }
 `;
 
 class GasBoilerCard extends HTMLElement {
@@ -100,7 +170,19 @@ class GasBoilerCard extends HTMLElement {
     if (typeof config.status !== 'string' || !config.status) {
       throw new Error(`${CARD_TAG}: "status" is required (an entity ID, e.g. the gas_boiler_status sensor)`);
     }
-    this._config = { title: 'Газовий котел', ...config };
+    this._config = {
+      title: 'Газовий котел',
+      graph_hours: 24, // 0 hides the graph
+      ...config,
+    };
+    // New config may name other entities: drop history loaded for the old ones.
+    // A request still running for the old config must not write its result: the generation tells.
+    this._hist = null;
+    this._histAt = 0;
+    this._drawnAt = 0;
+    this._graphError = false;
+    this._loading = false;
+    this._gen = (this._gen || 0) + 1;
     // The visual editor calls setConfig on every keystroke, so the DOM is rebuilt from the new config.
     this._built = false;
     if (this._hass) this._render();
@@ -114,7 +196,7 @@ class GasBoilerCard extends HTMLElement {
 
   // Masonry view: units of 50 px, used only to balance columns.
   getCardSize() {
-    return 7;
+    return 10; // with the graph
   }
 
   // Sections view: full width by default; at 6 of 12 columns the two blocks stack (container query).
@@ -255,6 +337,16 @@ class GasBoilerCard extends HTMLElement {
               <div class="stat" data-key="pause_time_today"><div class="k muted">Пауза</div><div class="v num" id="t-pause">${NA}</div><div class="n muted num" id="n-pause" data-key="pause_count_today"></div></div>
             </div>
           </div>
+          <div class="graph nodata" id="graph" hidden>
+            <div class="graph-title muted" id="graph-title"></div>
+            <div class="plot" id="plot">
+              <svg viewBox="0 0 ${GRAPH_W} ${GRAPH_H}" preserveAspectRatio="none"><g id="grid"></g><g id="lines"></g></svg>
+            </div>
+            <div class="band" id="band-wrap"><svg viewBox="0 0 ${GRAPH_W} 1" preserveAspectRatio="none" id="band"></svg></div>
+            <div class="xlabs" id="xlabs"></div>
+            <div class="graph-msg muted" id="graph-msg">Завантаження історії…</div>
+            <div class="legend muted" id="legend"></div>
+          </div>
         </div>
       </ha-card>`;
     // textContent / dataset, not innerHTML: the title and entity IDs come from user YAML.
@@ -266,6 +358,7 @@ class GasBoilerCard extends HTMLElement {
       el.tabIndex = 0;
       el.setAttribute('role', 'button');
     }
+    this._buildGraph();
     this._built = true;
   }
 
@@ -351,6 +444,182 @@ class GasBoilerCard extends HTMLElement {
     };
     this._setText('n-dhw', count('dhw_count_today'));
     this._setText('n-pause', count('pause_count_today'));
+
+    this._updateGraph();
+  }
+
+  // ---------- graph ----------
+
+  _graphKeys() {
+    const c = this._config;
+    if (!(Number(c.graph_hours) > 0)) return null;
+    const series = SERIES.filter((s) => c[s.key]);
+    if (!series.length) return null;
+    return { series, band: !!c.service_code };
+  }
+
+  _buildGraph() {
+    const g = this._graphKeys();
+    this._el('graph').hidden = !g;
+    if (!g) return;
+    this._el('graph-title').textContent = `За ${Number(this._config.graph_hours)} год`;
+    this._el('band-wrap').hidden = !g.band;
+    // Static legend; colours are constants, labels are ours, so innerHTML is safe here.
+    this._el('legend').innerHTML =
+      g.series.map((s) => `<span><i class="${s.dash ? 'dash' : ''}" style="--c:${s.color}"></i>${s.label}</span>`).join('') +
+      (g.band ? BAND.map((b) => `<span><i class="box" style="--c:${b.color}"></i>${b.label}</span>`).join('') : '');
+    this._el('lines').innerHTML = g.series
+      .map((s) => `<path id="ln-${s.key}" class="${s.dash ? 'dash' : ''}" style="stroke:${s.color}"/>`)
+      .join('');
+  }
+
+  // Loads the whole window once (history/history_during_period, as the HA frontend's fetchDateWS),
+  // then live states are appended from set hass, and every 30 min the window is reloaded.
+  async _loadHistory() {
+    const g = this._graphKeys();
+    if (!g || this._loading || !this._hass.callWS) return;
+    this._loading = true;
+    const gen = this._gen;
+    const keys = [...g.series.map((s) => s.key), ...(g.band ? ['service_code'] : [])];
+    const ids = [...new Set(keys.map((k) => this._config[k]))];
+    const end = new Date();
+    const start = new Date(end.getTime() - Number(this._config.graph_hours) * 3600 * 1000);
+    try {
+      const res = await this._hass.callWS({
+        type: 'history/history_during_period',
+        start_time: start.toISOString(),
+        end_time: end.toISOString(),
+        entity_ids: ids,
+        minimal_response: true,
+        no_attributes: true,
+      });
+      if (gen !== this._gen) return;
+      const hist = {};
+      for (const k of keys) {
+        // Compressed states: s = state, lu = last_updated in SECONDS, lc = last_changed if different.
+        hist[k] = (res[this._config[k]] || []).map((x) => [(x.lc || x.lu) * 1000, parseNum(x.s)]);
+      }
+      this._hist = hist;
+      this._histAt = Date.now();
+      this._graphError = false;
+    } catch (e) {
+      if (gen !== this._gen) return;
+      console.warn(`${CARD_TAG}: history`, e);
+      this._graphError = true;
+      this._histAt = Date.now(); // do not retry on every state change
+    } finally {
+      if (gen === this._gen) this._loading = false;
+    }
+    this._drawGraph();
+  }
+
+  _updateGraph() {
+    const g = this._graphKeys();
+    if (!g) return;
+    if (Date.now() - this._histAt > HISTORY_REFETCH_MS) {
+      this._loadHistory();
+      return;
+    }
+    if (!this._hist) return;
+    // Append live changes, so the right edge follows the card without reloading history.
+    for (const k of Object.keys(this._hist)) {
+      const st = this._st(k);
+      if (!st) continue;
+      const t = Date.parse(st.last_changed);
+      const pts = this._hist[k];
+      const last = pts[pts.length - 1];
+      if (Number.isFinite(t) && (!last || t > last[0])) pts.push([t, parseNum(st.state)]);
+    }
+    if (Date.now() - this._drawnAt > LIVE_REDRAW_MS) this._drawGraph();
+  }
+
+  _drawGraph() {
+    const g = this._graphKeys();
+    if (!g || !this._built) return;
+    this._drawnAt = Date.now();
+    this._setText('graph-msg', this._graphError ? 'Історія недоступна' : this._hist ? '' : 'Завантаження історії…');
+    this._setClass('graph', 'nodata', !this._hist);
+    if (!this._hist) return;
+    const t1 = Date.now();
+    const t0 = t1 - Number(this._config.graph_hours) * 3600 * 1000;
+    const x = (t) => ((t - t0) / (t1 - t0)) * GRAPH_W;
+
+    // Keep the last point before the window: it is the value at the window start.
+    const clip = (pts) => {
+      let i = pts.findIndex((p) => p[0] >= t0);
+      if (i < 0) i = pts.length;
+      const out = pts.slice(Math.max(0, i - 1));
+      if (out.length && out[0][0] < t0) out[0] = [t0, out[0][1]];
+      return out;
+    };
+
+    // Y range from the data, in steps of 10 °C, at least 20 °C high.
+    let lo = Infinity;
+    let hi = -Infinity;
+    const lines = {};
+    for (const s of g.series) {
+      lines[s.key] = clip(this._hist[s.key] || []);
+      for (const [, v] of lines[s.key]) {
+        // A setpoint of 0 means "no demand", not a temperature: keep it out of the range.
+        if (v == null || (s.key === 'flow_setpoint' && v <= 0)) continue;
+        lo = Math.min(lo, v);
+        hi = Math.max(hi, v);
+      }
+    }
+    if (!Number.isFinite(lo)) { lo = 20; hi = 80; }
+    lo = Math.floor(lo / 10) * 10;
+    hi = Math.ceil(hi / 10) * 10;
+    if (hi - lo < 20) hi = lo + 20;
+    const y = (v) => GRAPH_H - ((Math.min(Math.max(v, lo), hi) - lo) / (hi - lo)) * GRAPH_H;
+
+    for (const s of g.series) {
+      const pts = s.key === 'flow_setpoint' ? lines[s.key].map(([t, v]) => [t, v != null && v <= 0 ? null : v]) : lines[s.key];
+      this._el(`ln-${s.key}`).setAttribute('d', stepPath(pts, x, y));
+    }
+
+    // Grid lines and °C labels.
+    const step = hi - lo > 60 ? 20 : 10;
+    let grid = '';
+    let ylabs = '';
+    for (let v = lo; v <= hi; v += step) {
+      const yy = y(v).toFixed(1);
+      grid += `<path class="grid" d="M0 ${yy}H${GRAPH_W}"/>`;
+      ylabs += `<div class="ylab muted num" style="top:${(yy / GRAPH_H) * 100}%">${v}°</div>`;
+    }
+    this._el('grid').innerHTML = grid;
+    this._el('plot').querySelectorAll('.ylab').forEach((el) => el.remove());
+    this._el('plot').insertAdjacentHTML('beforeend', ylabs);
+
+    // Time labels at full hours, every 6 h for 24 h (every 3 h for short windows).
+    const hours = Number(this._config.graph_hours);
+    const every = hours > 12 ? 6 : 3;
+    let xl = '';
+    const d = new Date(t0);
+    d.setMinutes(0, 0, 0);
+    for (d.setHours(d.getHours() + 1); d.getTime() < t1; d.setHours(d.getHours() + 1)) {
+      if (d.getHours() % every) continue;
+      const pct = (x(d.getTime()) / GRAPH_W) * 100;
+      if (pct < 4 || pct > 96) continue;
+      xl += `<div class="xlab muted num" style="left:${pct}%">${String(d.getHours()).padStart(2, '0')}:00</div>`;
+    }
+    this._el('xlabs').innerHTML = xl;
+
+    // Status band: one rect per run of the same code; unknown/unavailable stays empty (grey track).
+    if (g.band) {
+      const pts = clip(this._hist.service_code || []);
+      let rects = '';
+      for (let i = 0; i < pts.length; i++) {
+        const [t, v] = pts[i];
+        if (v == null) continue;
+        let j = i;
+        while (j + 1 < pts.length && pts[j + 1][1] === v) j++;
+        const xa = x(t);
+        const xb = j + 1 < pts.length ? x(pts[j + 1][0]) : GRAPH_W;
+        rects += `<rect x="${xa.toFixed(1)}" y="0" width="${Math.max(xb - xa, 0.5).toFixed(1)}" height="1" fill="${bandColor(Math.round(v))}"/>`;
+        i = j;
+      }
+      this._el('band').innerHTML = rects;
+    }
   }
 }
 
