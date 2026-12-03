@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.3.1';
+const CARD_VERSION = '0.3.2';
 const CARD_TAG = 'gas-boiler-card';
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
