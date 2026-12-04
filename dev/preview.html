@@ -96,8 +96,7 @@
     dhw_setpoint: 'sensor.boiler_dhw_settemp',
     dhw_charging: 'binary_sensor.boiler_dhw_charging',
     dhw_3wayvalve: 'binary_sensor.boiler_dhw_3wayvalve',
-    last_error: 'sensor.boiler_lastcode',
-    last_error_text: 'sensor.gas_boiler_last_error',
+    last_error_text: 'sensor.gas_boiler_last_error', // error log card only
     heating_time_today: 'sensor.gas_boiler_heating_time_today',
     dhw_time_today: 'sensor.gas_boiler_dhw_time_today',
     pause_time_today: 'sensor.gas_boiler_pause_time_today',
@@ -123,7 +122,6 @@
     'Невідомий код 999, полум\'я, клапан ГВП': { code: 999, text: 'Код 999', flame: 'on', valve: 'on', heat: 'off', charging: 'on', power: 50, flow: 70, flowSet: 75, dhw: 40 },
     'Немає зв\'язку': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 42, flow: 55, flowSet: 58, dhw: 52.4, link: 'off' },
     'Усе unavailable': { all: 'unavailable' },
-    'Без сенсора тексту помилки': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, noErrText: true },
     'Історія: повільно': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, history: 'slow' },
     'Історія: помилка': { code: 200, flame: 'on', valve: 'off', heat: 'on', charging: 'off', power: 16, flow: 55, flowSet: 58, dhw: 52.4, history: 'fail' },
   };
@@ -198,13 +196,11 @@
       [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.pump_modulation]: st(s.pump ?? 60), [c.pc0_flow]: st(s.pc0 ?? 540, { unit_of_measurement: 'l/h' }), [c.heating_active]: st(s.heat),
       [c.flow]: st(s.flow), [c.flow_setpoint]: st(s.flowSet), [c.heatblock]: st(s.heatblock), [c.pressure]: st(s.pressure),
       [c.dhw_temp]: st(s.dhw), [c.dhw_setpoint]: st(s.dhwSet), [c.dhw_charging]: st(s.charging), [c.dhw_3wayvalve]: st(s.valve),
-      [c.last_error]: st(s.lastError),
       [c.heating_time_today]: st(s.tHeat), [c.dhw_time_today]: st(s.tDhw), [c.pause_time_today]: st(s.tPause),
       [c.dhw_count_today]: st(s.nDhw), [c.pause_count_today]: st(s.nPause),
       [c.last_error_text]: st('Занизька напруга мережі', { code: 2972, approx_time: '2026-11-29T14:20:00+02:00', raw: s.lastError }),
     };
     // Packages without the error text sensor yet: the card falls back to the code from lastcode.
-    if (s.noErrText) delete states[c.last_error_text];
     return { callWS, states };
   };
 
@@ -219,7 +215,7 @@
   const configs = () => [
     { ...CONFIG, type: 'custom:gas-boiler-card' },
     { ...CONFIG, type: 'custom:gas-boiler-graph-card' },
-    { type: 'custom:gas-boiler-log-card', status: CONFIG.status, service_code: CONFIG.service_code },
+    { type: 'custom:gas-boiler-log-card', status: CONFIG.status, service_code: CONFIG.service_code, last_error_text: CONFIG.last_error_text },
     { type: 'custom:gas-boiler-error-log-card', last_error_text: CONFIG.last_error_text },
   ];
   const build = () => {

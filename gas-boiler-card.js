@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.5.0';
+const CARD_VERSION = '0.6.0';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -188,7 +188,7 @@ const STYLES = `
   .lines { display: flex; flex-direction: column; align-items: flex-start; }
 
   /* Two equal columns, label left and value right; one column on a narrow card (same breakpoint
-     as the heating / DHW blocks). The last error takes a whole row: its text can be long. */
+     as the heating / DHW blocks). */
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
   @container (max-width: 360px) { .chips { grid-template-columns: 1fr; } }
   .chip { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; min-width: 0;
@@ -196,9 +196,6 @@ const STYLES = `
   .chip .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip b { font-weight: 600; white-space: nowrap; }
   .chip[hidden] { display: none; }
-  /* The error text is long: always on its own line, left-aligned under the label. */
-  .chip.err { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 2px 6px; }
-  .chip.err b { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
   .today-title { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; --mdc-icon-size: 18px; }
@@ -348,24 +345,6 @@ class GasBoilerCard extends HTMLElement {
     return st.state;
   }
 
-  // Last error. Preferred: the text sensor of gas-boiler-packages (state = Ukrainian text from the
-  // Bosch table, attributes `code`, `approx_time`), so the card keeps no code table of its own.
-  // Fallback: the code in brackets of EMS-ESP's "--(2972) @uptime 1084183 - 1084183 min".
-  _errorText() {
-    const textSt = this._st('last_error_text');
-    if (textSt && !['unavailable', 'unknown', ''].includes(textSt.state)) {
-      const a = textSt.attributes;
-      const code = a.code != null && !String(textSt.state).includes(String(a.code)) ? `${a.code} — ` : '';
-      // approx_time is estimated from the boiler's uptime: it can only be late, so "≈".
-      const d = a.approx_time ? new Date(a.approx_time) : null;
-      const when = d && Number.isFinite(d.getTime()) ? ` (≈${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} ${hhmm(d)})` : '';
-      return `${code}${textSt.state}${when}`;
-    }
-    const err = this._text('last_error');
-    const m = err && err.match(/\((\w+)\)/);
-    return err == null ? NA : m ? m[1] : err;
-  }
-
   // Code from the status sensor's `code` attribute (-1 = no code), else from the service code sensor.
   _code() {
     const st = this._st('status');
@@ -462,7 +441,6 @@ class GasBoilerCard extends HTMLElement {
             <div class="chip" data-key="pressure"><ha-icon icon="mdi:gauge"></ha-icon><span class="lbl">Тиск</span><b class="num" id="pressure">${NA}</b></div>
             <div class="chip" data-key="pump_modulation" data-optional><ha-icon icon="mdi:pump"></ha-icon><span class="lbl">Насос</span><b class="num" id="pump">${NA}</b></div>
             <div class="chip" data-key="pc0_flow" data-optional><ha-icon icon="mdi:waves-arrow-right"></ha-icon><span class="lbl">Потік PC0</span><b class="num" id="pc0">${NA}</b></div>
-            <div class="chip err" id="err-chip" data-key="${this._config.last_error_text ? 'last_error_text' : 'last_error'}"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span class="lbl">Остання помилка</span><b class="num" id="err">${NA}</b></div>
           </div>
 
           <div class="today">
@@ -580,9 +558,6 @@ class GasBoilerCard extends HTMLElement {
     const pc0St = this._st('pc0_flow');
     const pc0Unit = pc0St && pc0St.attributes.unit_of_measurement;
     this._setText('pc0', pc0 == null ? NA : pc0Unit ? `${fmtNum(pc0, 0)} ${UNIT_UK[pc0Unit] || pc0Unit}` : fmtNum(pc0, 0));
-    // EMS-ESP: "--(2972) @uptime 1084183 - 1084183 min"; the number in brackets is the code,
-    // the full text (with when it happened) is in the entity's dialog.
-    this._setText('err', this._errorText());
 
     // ----- today -----
     this._setText('t-heat', fmtHours(this._num('heating_time_today')));
@@ -1026,20 +1001,48 @@ const LOG_STYLES = `
   .row .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .d { font-size: 0.8rem; white-space: nowrap; }
   .msg { padding: 8px; }
+  .filters { margin-bottom: 8px; }
   .row.err i { background: var(--error-color, #db4437); border-radius: 50%; }
   .row.err .txt { white-space: normal; overflow-wrap: anywhere; }
 `;
 
-// Read-only list of the boiler's last modes (status sensor history), newest first, with the time
-// each one started and how long it lasted. A tap opens the status sensor's own dialog.
+// Read-only log of the boiler: its modes (status sensor history, `hours` back) and its errors
+// (error text sensor history, `days` back), newest first, mixed by time, so it is clear in which mode
+// an error came. With both sensors set, buttons filter: all / modes / errors. A tap on a line opens
+// the sensor's own dialog.
+const LOG_FILTERS = [
+  { key: 'all', label: 'Усе' },
+  { key: 'modes', label: 'Режими' },
+  { key: 'errors', label: 'Помилки' },
+];
+
 class GasBoilerLogCard extends HTMLElement {
+  // The error log card (subclass) is this card with errors only.
+  get _errorsOnly() {
+    return false;
+  }
+
   setConfig(config) {
-    if (typeof config.status !== 'string' || !config.status) {
+    if (this._errorsOnly) {
+      if (typeof config.last_error_text !== 'string' || !config.last_error_text) {
+        throw new Error(`${ERR_TAG}: "last_error_text" is required (an entity ID, e.g. the gas_boiler_last_error sensor)`);
+      }
+    } else if (typeof config.status !== 'string' || !config.status) {
       throw new Error(`${LOG_TAG}: "status" is required (an entity ID, e.g. the gas_boiler_status sensor)`);
     }
-    this._config = { title: 'Режими котла', hours: 24, max_items: 30, ...config };
-    this._raw = null;   // { status: [[t, text]], code: [[t, n]] }
-    this._at = 0;       // when the last full load started
+    this._config = {
+      title: this._errorsOnly ? 'Журнал помилок' : 'Режими котла',
+      hours: 24,  // modes
+      days: 10,   // errors are rare: the recorder's default 10 days
+      max_items: 30,
+      ...config,
+    };
+    if (this._errorsOnly) delete this._config.status;
+    const both = !!(this._config.status && this._config.last_error_text);
+    const f = this._config.filter;
+    this._filter = both && LOG_FILTERS.some((x) => x.key === f) ? f : 'all';
+    this._raw = null; // { start, status: [[t, text]], code: [[t, n]], errors: [{ key, text, code, t, approx }] }
+    this._at = 0;     // when the last full load started
     this._drawnAt = 0;
     this._loading = false;
     this._error = false;
@@ -1072,7 +1075,7 @@ class GasBoilerLogCard extends HTMLElement {
       this._load();
       return;
     }
-    // Durations tick: redraw at most every 30 s, or at once when a new mode came in.
+    // Durations tick: redraw at most every 30 s, or at once when something new came in.
     if (this._appendLive() || Date.now() - this._drawnAt > LIVE_REDRAW_MS) this._draw();
   }
 
@@ -1083,7 +1086,15 @@ class GasBoilerLogCard extends HTMLElement {
         if (!el || !el.dataset.entity) return;
         this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId: el.dataset.entity }, bubbles: true, composed: true }));
       };
-      this.shadowRoot.addEventListener('click', (e) => open(e.target.closest('[data-entity]')));
+      this.shadowRoot.addEventListener('click', (e) => {
+        const f = e.target.closest('[data-filter]');
+        if (f) {
+          this._filter = f.dataset.filter;
+          this._draw();
+          return;
+        }
+        open(e.target.closest('[data-entity]'));
+      });
       this.shadowRoot.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
         const el = e.target.closest('[data-entity]');
@@ -1092,11 +1103,14 @@ class GasBoilerLogCard extends HTMLElement {
         open(el);
       });
     }
+    const both = !!(this._config.status && this._config.last_error_text);
+    // Our own labels only, so innerHTML is safe for the buttons.
     this.shadowRoot.innerHTML = `
       <style>${STYLES}${LOG_STYLES}</style>
       <ha-card>
         <div class="lwrap">
           <div class="title" id="title"></div>
+          ${both ? `<div class="ranges filters" id="filters">${LOG_FILTERS.map((x) => `<button data-filter="${x.key}">${x.label}</button>`).join('')}</div>` : ''}
           <div class="log" id="log"><div class="msg muted">Завантаження історії…</div></div>
         </div>
       </ha-card>`;
@@ -1104,7 +1118,9 @@ class GasBoilerLogCard extends HTMLElement {
     this._built = true;
   }
 
-  // Same call as the graph (history/history_during_period, as the HA frontend's fetchDateWS).
+  // history/history_during_period, as the HA frontend's fetchDateWS. Errors with attributes and
+  // without the "significant changes only" filter: a repeated error changes only its attributes
+  // (HA core history/websocket_api.py: significant_changes_only, minimal_response, no_attributes).
   async _load() {
     if (this._loading || !this._hass.callWS) return;
     this._loading = true;
@@ -1112,23 +1128,43 @@ class GasBoilerLogCard extends HTMLElement {
     const gen = this._gen;
     const c = this._config;
     const end = Date.now();
-    const start = end - Math.max(1, Number(c.hours) || 24) * 3600 * 1000;
+    const iso = (t) => new Date(t).toISOString();
+    const mStart = end - Math.max(1, Number(c.hours) || 24) * 3600 * 1000;
+    const eStart = end - Math.max(1, Number(c.days) || 10) * 86400 * 1000;
     try {
-      const res = await this._hass.callWS({
-        type: 'history/history_during_period',
-        start_time: new Date(start).toISOString(),
-        end_time: new Date(end).toISOString(),
-        entity_ids: [c.status, c.service_code].filter(Boolean),
-        minimal_response: true,
-        no_attributes: true,
-      });
+      const [modes, errs] = await Promise.all([
+        c.status
+          ? this._hass.callWS({
+            type: 'history/history_during_period', start_time: iso(mStart), end_time: iso(end),
+            entity_ids: [c.status, c.service_code].filter(Boolean), minimal_response: true, no_attributes: true,
+          })
+          : null,
+        c.last_error_text
+          ? this._hass.callWS({
+            type: 'history/history_during_period', start_time: iso(eStart), end_time: iso(end),
+            entity_ids: [c.last_error_text], significant_changes_only: false, minimal_response: false, no_attributes: false,
+          })
+          : null,
+      ]);
       if (gen !== this._gen) return;
-      const conv = (id, val) => (id ? res[id] || [] : []).map((x) => [(x.lc || x.lu) * 1000, val(x.s)]);
-      this._raw = { start, status: conv(c.status, stateText), code: conv(c.service_code, parseNum) };
+      const conv = (res, id, val) => (res && id ? res[id] || [] : []).map((x) => [(x.lc || x.lu) * 1000, val(x.s)]);
+      this._raw = {
+        start: mStart,
+        status: conv(modes, c.status, stateText),
+        code: conv(modes, c.service_code, parseNum),
+        errors: [],
+      };
+      let attrs = {};
+      ((errs && errs[c.last_error_text]) || []).forEach((x, i) => {
+        if (x.a) attrs = x.a; // compressed states may leave out unchanged attributes
+        // last_updated, not last_changed: a repeated error changes only the attributes (raw).
+        // The first row is the state at the window start: when it really came is not known.
+        this._addError(x.s, attrs, x.lu * 1000, i === 0 && x.lu * 1000 <= eStart + 1000);
+      });
       this._error = false;
     } catch (err) {
       if (gen !== this._gen) return;
-      console.warn(`${LOG_TAG}: history`, err);
+      console.warn(`${this.localName}: history`, err);
       this._error = true;
     } finally {
       if (gen === this._gen) {
@@ -1138,12 +1174,47 @@ class GasBoilerLogCard extends HTMLElement {
     }
   }
 
+  // One line per error. An error = code + the uptime minute it started, from `raw` (EMS-ESP
+  // "--(2965) @uptime 7000 - 7012 min": the end minute grows while the error lasts, it is the same error;
+  // gas-boiler-packages keeps approx_time fixed per error since v0.4.0). Unavailable and «no error known» (code -1)
+  // are skipped, so a gateway restart does not repeat the last error. True if the list changed.
+  // Time, best first: `seen_time` (the sensor's own record of when HA first saw it), then when the
+  // history first shows it (late only if the gateway was offline), then «≈approx_time» for an error
+  // already there at the window start.
+  _addError(state, a, seen, beforeWindow = false) {
+    const text = stateText(state);
+    if (text == null || String(a.code) === '-1') return false;
+    const m = a.raw != null && String(a.raw).match(/\((\w+)\)\s*@uptime\s*(\d+)/);
+    const key = m ? `${m[1]}|${m[2]}` : a.raw != null ? String(a.raw) : `${a.code}|${text}`;
+    const seenAttr = a.seen_time ? Date.parse(a.seen_time) : NaN;
+    const at = a.approx_time ? Date.parse(a.approx_time) : NaN;
+    let t;
+    let approx = false;
+    if (Number.isFinite(seenAttr)) t = seenAttr;
+    else if (!beforeWindow) t = seen;
+    else if (Number.isFinite(at)) { t = at; approx = true; }
+    else t = seen;
+    const list = this._raw.errors;
+    const last = list[list.length - 1];
+    if (last && last.key === key) {
+      // The same error again: keep when it was first seen, unless a better time came (seen_time
+      // appears, or a newer estimate for an error that has only an estimate).
+      const better = (Number.isFinite(seenAttr) && (last.approx || last.t !== seenAttr)) || (last.approx && approx && t !== last.t);
+      if (!better && text === last.text) return false;
+      list[list.length - 1] = { ...last, text, code: a.code, ...(better ? { t, approx } : {}) };
+      return true;
+    }
+    list.push({ key, text, code: a.code, t, approx });
+    return true;
+  }
+
   // New states from hass between full loads. True if something was added.
   _appendLive() {
     if (!this._raw) return false;
+    const c = this._config;
     let added = false;
     const add = (key, pts, val) => {
-      const st = this._config[key] && this._hass.states[this._config[key]];
+      const st = c[key] && this._hass.states[c[key]];
       if (!st) return;
       const t = Date.parse(st.last_changed);
       const last = pts[pts.length - 1];
@@ -1153,19 +1224,19 @@ class GasBoilerLogCard extends HTMLElement {
     };
     add('status', this._raw.status, stateText);
     add('service_code', this._raw.code, parseNum);
+    const est = c.last_error_text && this._hass.states[c.last_error_text];
+    if (est && this._addError(est.state, est.attributes || {}, Date.parse(est.last_updated || est.last_changed))) added = true;
     return added;
   }
 
   // Runs of the same text; short steps dropped, then neighbours with the same text joined again.
-  _entries() {
-    const pts = this._raw.status;
+  _modeEntries() {
     let runs = [];
-    for (const [t, text] of pts) {
+    for (const [t, text] of this._raw.status) {
       const last = runs[runs.length - 1];
       if (last && last.text === text) continue;
       runs.push({ t, text });
     }
-    const now = Date.now();
     runs = runs.filter((r, i) => i === runs.length - 1 || runs[i + 1].t - r.t >= LOG_MIN_MS);
     const out = [];
     for (const r of runs) {
@@ -1173,9 +1244,11 @@ class GasBoilerLogCard extends HTMLElement {
       if (last && last.text === r.text) continue;
       out.push(r);
     }
+    const now = Date.now();
     return out.map((r, i) => ({
+      kind: 'mode',
       ...r,
-      end: i + 1 < out.length ? out[i + 1].t : null,
+      current: i + 1 === out.length,
       dur: (i + 1 < out.length ? out[i + 1].t : now) - r.t,
       // The first state is the one at the window start: it began earlier.
       clipped: i === 0 && r.t <= this._raw.start + 1000,
@@ -1186,125 +1259,22 @@ class GasBoilerLogCard extends HTMLElement {
 
   _draw() {
     this._drawnAt = Date.now();
+    const filters = this.shadowRoot.getElementById('filters');
+    if (filters) for (const b of filters.querySelectorAll('[data-filter]')) this._setActive(b, b.dataset.filter === this._filter);
     let html;
     if (!this._raw) {
       html = `<div class="msg muted">${this._error ? 'Історія недоступна' : 'Завантаження історії…'}</div>`;
     } else {
-      const list = this._entries().reverse().slice(0, Math.max(1, Number(this._config.max_items) || 30));
-      if (!list.length) html = '<div class="msg muted">Немає даних за цей час</div>';
-      else {
-        const id = esc(this._config.status);
-        let day = '';
-        html = '';
-        list.forEach((e, i) => {
-          const d = dayLabel(e.t);
-          if (d !== day) {
-            html += `<div class="day">${d}</div>`;
-            day = d;
-          }
-          const color = e.text == null ? 'var(--disabled-text-color, #888)' : e.code == null ? bandOf(null).color : bandOf(Math.round(e.code)).color;
-          const time = `${e.clipped ? '≤ ' : ''}${hhmm(new Date(e.t))}`;
-          const dur = i === 0 && e.end == null ? `триває ${fmtDur(e.dur)}` : fmtDur(e.dur);
-          html += `<div class="row${i === 0 && e.end == null ? ' now' : ''}" data-entity="${id}" tabindex="0" role="button">` +
-            `<span class="num">${time}</span><i style="background:${color}"></i>` +
-            `<span class="txt">${esc(e.text == null ? 'Немає даних' : e.text)}</span><span class="d muted num">${dur}</span></div>`;
-        });
-      }
-    }
-    if (html !== this._html) {
-      this._html = html;
-      this.shadowRoot.getElementById('log').innerHTML = html;
-    }
-  }
-}
-
-// ---------- error log card ----------
-
-// Read-only list of the boiler's last errors from the history of the error text sensor
-// (e.g. sensor.gas_boiler_last_error: state = text, attributes code, approx_time, raw).
-// The same error can come again with the same text: only its attributes change, so the history is
-// read with attributes and without the "significant changes only" filter (history/history_during_period
-// in HA core: significant_changes_only, no_attributes, minimal_response).
-class GasBoilerErrorLogCard extends GasBoilerLogCard {
-  setConfig(config) {
-    if (typeof config.last_error_text !== 'string' || !config.last_error_text) {
-      throw new Error(`${ERR_TAG}: "last_error_text" is required (an entity ID, e.g. the gas_boiler_last_error sensor)`);
-    }
-    // Errors are rare: look back over the recorder's default 10 days.
-    super.setConfig({ title: 'Журнал помилок', days: 10, max_items: 30, status: config.last_error_text, ...config });
-  }
-
-  static getStubConfig() {
-    return { last_error_text: '' };
-  }
-
-  async _load() {
-    if (this._loading || !this._hass.callWS) return;
-    this._loading = true;
-    this._at = Date.now();
-    const gen = this._gen;
-    const id = this._config.last_error_text;
-    const end = Date.now();
-    const start = end - Math.max(1, Number(this._config.days) || 10) * 86400 * 1000;
-    try {
-      const res = await this._hass.callWS({
-        type: 'history/history_during_period',
-        start_time: new Date(start).toISOString(),
-        end_time: new Date(end).toISOString(),
-        entity_ids: [id],
-        significant_changes_only: false,
-        minimal_response: false,
-        no_attributes: false,
-      });
-      if (gen !== this._gen) return;
-      this._raw = { errors: [] };
-      let attrs = {};
-      for (const x of res[id] || []) {
-        if (x.a) attrs = x.a; // compressed states may leave out unchanged attributes
-        this._addError(x.s, attrs, (x.lc || x.lu) * 1000);
-      }
-      this._error = false;
-    } catch (err) {
-      if (gen !== this._gen) return;
-      console.warn(`${ERR_TAG}: history`, err);
-      this._error = true;
-    } finally {
-      if (gen === this._gen) {
-        this._loading = false;
-        this._draw();
-      }
-    }
-  }
-
-  // One error per new `raw` (the EMS-ESP text with the boiler uptime); unavailable states are skipped,
-  // so a gateway restart does not repeat the last error. True if it was new.
-  _addError(state, a, seen) {
-    const text = stateText(state);
-    if (text == null) return false;
-    const key = a.raw != null ? String(a.raw) : `${a.code}|${a.approx_time}|${text}`;
-    const list = this._raw.errors;
-    if (list.length && list[list.length - 1].key === key) return false;
-    const at = a.approx_time ? Date.parse(a.approx_time) : NaN;
-    list.push({ key, text, code: a.code, t: Number.isFinite(at) ? at : seen, approx: Number.isFinite(at) });
-    return true;
-  }
-
-  _appendLive() {
-    if (!this._raw) return false;
-    const st = this._hass.states[this._config.last_error_text];
-    return !!st && this._addError(st.state, st.attributes || {}, Date.parse(st.last_changed));
-  }
-
-  _draw() {
-    this._drawnAt = Date.now();
-    let html;
-    if (!this._raw) {
-      html = `<div class="msg muted">${this._error ? 'Історія недоступна' : 'Завантаження історії…'}</div>`;
-    } else {
-      const list = [...this._raw.errors].sort((x, y) => y.t - x.t).slice(0, Math.max(1, Number(this._config.max_items) || 30));
-      if (!list.length) html = '<div class="msg muted">Помилок за цей час немає</div>';
-      else {
-        const id = esc(this._config.last_error_text);
+      const c = this._config;
+      const modes = c.status && this._filter !== 'errors' ? this._modeEntries() : [];
+      const errors = c.last_error_text && this._filter !== 'modes' ? this._raw.errors.map((e) => ({ kind: 'error', ...e })) : [];
+      // Newest first; at the same moment the error above the mode it came in.
+      const list = [...modes, ...errors]
+        .sort((x, y) => y.t - x.t || (x.kind === 'error' ? -1 : 1))
+        .slice(0, Math.max(1, Number(c.max_items) || 30));
+      if (!list.length) {
+        html = `<div class="msg muted">${this._filter === 'errors' || this._errorsOnly ? 'Помилок за цей час немає' : 'Немає даних за цей час'}</div>`;
+      } else {
         let day = '';
         html = '';
         for (const e of list) {
@@ -1313,11 +1283,7 @@ class GasBoilerErrorLogCard extends GasBoilerLogCard {
             html += `<div class="day">${d}</div>`;
             day = d;
           }
-          // approx_time comes from the boiler's uptime: "≈". Without it: when HA saw the change.
-          const code = e.code != null && !e.text.includes(String(e.code)) ? `<b class="num">${esc(e.code)}</b> ` : '';
-          html += `<div class="row err" data-entity="${id}" tabindex="0" role="button">` +
-            `<span class="num">${e.approx ? '≈' : ''}${hhmm(new Date(e.t))}</span><i></i>` +
-            `<span class="txt">${code}${esc(e.text)}</span><span class="d"></span></div>`;
+          html += e.kind === 'error' ? this._errorRow(e) : this._modeRow(e);
         }
       }
     }
@@ -1325,6 +1291,39 @@ class GasBoilerErrorLogCard extends GasBoilerLogCard {
       this._html = html;
       this.shadowRoot.getElementById('log').innerHTML = html;
     }
+  }
+
+  _setActive(el, on) {
+    if (el.classList.contains('on') !== on) el.classList.toggle('on', on); // same look as the graph ranges
+  }
+
+  _modeRow(e) {
+    const color = e.text == null ? 'var(--disabled-text-color, #888)' : bandOf(e.code == null ? null : Math.round(e.code)).color;
+    const time = `${e.clipped ? '≤ ' : ''}${hhmm(new Date(e.t))}`;
+    const dur = e.current ? `триває ${fmtDur(e.dur)}` : fmtDur(e.dur);
+    return `<div class="row${e.current ? ' now' : ''}" data-entity="${esc(this._config.status)}" tabindex="0" role="button">` +
+      `<span class="num">${time}</span><i style="background:${color}"></i>` +
+      `<span class="txt">${esc(e.text == null ? 'Немає даних' : e.text)}</span><span class="d muted num">${dur}</span></div>`;
+  }
+
+  _errorRow(e) {
+    const code = e.code != null && !e.text.includes(String(e.code)) ? `<b class="num">${esc(e.code)}</b> ` : '';
+    return `<div class="row err" data-entity="${esc(this._config.last_error_text)}" tabindex="0" role="button">` +
+      `<span class="num">${e.approx ? '≈' : ''}${hhmm(new Date(e.t))}</span><i></i>` +
+      `<span class="txt">${code}${esc(e.text)}</span><span class="d"></span></div>`;
+  }
+}
+
+// ---------- error log card ----------
+
+// The log card with errors only (no modes, no filter).
+class GasBoilerErrorLogCard extends GasBoilerLogCard {
+  get _errorsOnly() {
+    return true;
+  }
+
+  static getStubConfig() {
+    return { last_error_text: '' };
   }
 }
 
