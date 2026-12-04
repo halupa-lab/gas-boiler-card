@@ -7,9 +7,3 @@ hours: 24                                        # modes: how far back
 days: 10                                         # errors: how far back (recorder keeps 10 days by default)
 max_items: 30
 filter: all                                      # shown first: all, modes or errors
----
-# Errors only, as a card of its own (same card without modes).
-type: custom:gas-boiler-error-log-card
-last_error_text: sensor.gas_boiler_last_error
-days: 10
-max_items: 30

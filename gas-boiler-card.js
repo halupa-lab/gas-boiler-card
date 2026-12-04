@@ -8,7 +8,6 @@ const CARD_VERSION = '0.6.0';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
-const ERR_TAG = 'gas-boiler-error-log-card'; // list of the last errors
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
 // status sensor (200 heating, 201 DHW tank, 203 standby, 204 pause). Other codes show the status text.
@@ -1004,6 +1003,7 @@ const LOG_STYLES = `
   .filters { margin-bottom: 8px; }
   .row.err i { background: var(--error-color, #db4437); border-radius: 50%; }
   .row.err .txt { white-space: normal; overflow-wrap: anywhere; }
+  .row.err .d { display: flex; color: var(--error-color, #db4437); --mdc-icon-size: 18px; }
 `;
 
 // Read-only log of the boiler: its modes (status sensor history, `hours` back) and its errors
@@ -1017,27 +1017,17 @@ const LOG_FILTERS = [
 ];
 
 class GasBoilerLogCard extends HTMLElement {
-  // The error log card (subclass) is this card with errors only.
-  get _errorsOnly() {
-    return false;
-  }
-
   setConfig(config) {
-    if (this._errorsOnly) {
-      if (typeof config.last_error_text !== 'string' || !config.last_error_text) {
-        throw new Error(`${ERR_TAG}: "last_error_text" is required (an entity ID, e.g. the gas_boiler_last_error sensor)`);
-      }
-    } else if (typeof config.status !== 'string' || !config.status) {
+    if (typeof config.status !== 'string' || !config.status) {
       throw new Error(`${LOG_TAG}: "status" is required (an entity ID, e.g. the gas_boiler_status sensor)`);
     }
     this._config = {
-      title: this._errorsOnly ? 'Журнал помилок' : 'Режими котла',
+      title: 'Режими котла',
       hours: 24,  // modes
       days: 10,   // errors are rare: the recorder's default 10 days
       max_items: 30,
       ...config,
     };
-    if (this._errorsOnly) delete this._config.status;
     const both = !!(this._config.status && this._config.last_error_text);
     const f = this._config.filter;
     this._filter = both && LOG_FILTERS.some((x) => x.key === f) ? f : 'all';
@@ -1273,7 +1263,7 @@ class GasBoilerLogCard extends HTMLElement {
         .sort((x, y) => y.t - x.t || (x.kind === 'error' ? -1 : 1))
         .slice(0, Math.max(1, Number(c.max_items) || 30));
       if (!list.length) {
-        html = `<div class="msg muted">${this._filter === 'errors' || this._errorsOnly ? 'Помилок за цей час немає' : 'Немає даних за цей час'}</div>`;
+        html = `<div class="msg muted">${this._filter === 'errors' ? 'Помилок за цей час немає' : 'Немає даних за цей час'}</div>`;
       } else {
         let day = '';
         html = '';
@@ -1310,20 +1300,7 @@ class GasBoilerLogCard extends HTMLElement {
     const code = e.code != null && !e.text.includes(String(e.code)) ? `<b class="num">${esc(e.code)}</b> ` : '';
     return `<div class="row err" data-entity="${esc(this._config.last_error_text)}" tabindex="0" role="button">` +
       `<span class="num">${e.approx ? '≈' : ''}${hhmm(new Date(e.t))}</span><i></i>` +
-      `<span class="txt">${code}${esc(e.text)}</span><span class="d"></span></div>`;
-  }
-}
-
-// ---------- error log card ----------
-
-// The log card with errors only (no modes, no filter).
-class GasBoilerErrorLogCard extends GasBoilerLogCard {
-  get _errorsOnly() {
-    return true;
-  }
-
-  static getStubConfig() {
-    return { last_error_text: '' };
+      `<span class="txt">${code}${esc(e.text)}</span><span class="d"><ha-icon icon="mdi:alert-circle"></ha-icon></span></div>`;
   }
 }
 
@@ -1335,9 +1312,6 @@ if (!customElements.get(GRAPH_TAG)) {
 }
 if (!customElements.get(LOG_TAG)) {
   customElements.define(LOG_TAG, GasBoilerLogCard);
-}
-if (!customElements.get(ERR_TAG)) {
-  customElements.define(ERR_TAG, GasBoilerErrorLogCard);
 }
 
 window.customCards = window.customCards || [];
@@ -1354,12 +1328,7 @@ window.customCards.push({
 window.customCards.push({
   type: LOG_TAG,
   name: 'Gas Boiler Log Card',
-  description: 'Read-only: the last boiler modes from the status history, with start time and duration.',
-});
-window.customCards.push({
-  type: ERR_TAG,
-  name: 'Gas Boiler Error Log Card',
-  description: 'Read-only: the last boiler errors (code, text, approximate time) from the error sensor history.',
+  description: 'Read-only: the last boiler modes and errors from history, with start time and duration.',
 });
 
 console.info(`%c ${CARD_TAG} ${CARD_VERSION} `, 'background:#ff7043;color:#fff;border-radius:3px');

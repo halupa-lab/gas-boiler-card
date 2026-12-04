@@ -211,12 +211,11 @@
   const label = document.createElement('small');
   let cards = [];
   let width = 450;
-  // All four cards of the file, like a dashboard row.
+  // All three cards of the file, like a dashboard row.
   const configs = () => [
     { ...CONFIG, type: 'custom:gas-boiler-card' },
     { ...CONFIG, type: 'custom:gas-boiler-graph-card' },
     { type: 'custom:gas-boiler-log-card', status: CONFIG.status, service_code: CONFIG.service_code, last_error_text: CONFIG.last_error_text },
-    { type: 'custom:gas-boiler-error-log-card', last_error_text: CONFIG.last_error_text },
   ];
   const build = () => {
     cardsEl.replaceChildren();
