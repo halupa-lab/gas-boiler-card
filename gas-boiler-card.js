@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.3.2';
+const CARD_VERSION = '0.3.3';
 const CARD_TAG = 'gas-boiler-card';
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
@@ -19,15 +19,14 @@ const MODES = {
 const NA = '—';
 
 // Graph lines. axis 't' = °C on the left, 'p' = % on the right (0..100). Keys are card config keys.
+// gap: minutes between two reports that are still joined by a straight line (none = steps).
 const SERIES = [
-  { key: 'flow', label: 'Подача', color: '#ff7043', axis: 't', unit: '°C' },
+  { key: 'flow', label: 'Подача', color: '#ff7043', axis: 't', unit: '°C', gap: 15 },
   { key: 'flow_setpoint', label: 'Задана подача', color: '#ff7043', axis: 't', unit: '°C', dash: true },
-  { key: 'heatblock', label: 'Теплообмінник', color: '#ab47bc', axis: 't', unit: '°C' },
-  { key: 'dhw_temp', label: 'Бак ГВП', color: '#4aa8ff', axis: 't', unit: '°C' },
-  { key: 'burner_power', label: 'Пальник', color: '#e53935', axis: 'p', unit: '%' },
-  { key: 'pump_modulation', label: 'Насос', color: '#26a69a', axis: 'p', unit: '%' },
-  // l/h has no shared axis with °C or %: drawn only alone (tap its name), with its own right axis.
-  { key: 'pc0_flow', label: 'Потік PC0', color: '#a1887f', axis: 'f', soloOnly: true },
+  { key: 'heatblock', label: 'Теплообмінник', color: '#ab47bc', axis: 't', unit: '°C', gap: 15 },
+  { key: 'dhw_temp', label: 'Бак ГВП', color: '#4aa8ff', axis: 't', unit: '°C', gap: 15 },
+  { key: 'burner_power', label: 'Пальник', color: '#e53935', axis: 'p', unit: '%', gap: 3 },
+  { key: 'pump_modulation', label: 'Насос', color: '#26a69a', axis: 'p', unit: '%', gap: 3 },
 ];
 
 // Status band under the graph, by service code; anything else is "other".
@@ -83,26 +82,38 @@ const valueAt = (pts, t) => {
   return i < 0 ? null : pts[i][1];
 };
 
-// Step path in viewBox units: a sensor value holds until the next change. null breaks the line.
-// Points closer than ~1 unit are thinned (last wins): the width has only ~560 units anyway.
-const stepPath = (pts, x, y, x0, x1) => {
-  let d = '';
-  let open = false;
-  let lastY = null;
-  let lastX = x0;
-  for (let i = 0; i < pts.length; i++) {
-    const [t, v] = pts[i];
-    const nx = Math.max(x0, Math.min(x1, x(t)));
-    if (i + 1 < pts.length && Math.round(x(pts[i + 1][0])) === Math.round(nx)) continue;
-    if (open) d += `H${nx.toFixed(1)}`;
-    if (v == null) { open = false; continue; }
-    const ny = y(v).toFixed(1);
-    if (!open) { d += `M${nx.toFixed(1)} ${ny}`; open = true; }
-    else if (ny !== lastY) d += `V${ny}`;
-    lastY = ny;
-    lastX = nx;
+// Line path in viewBox units. Points that land on one pixel are averaged (no 37/38 % flicker).
+// Two points closer than gapMs are joined by a straight line (a temperature changes smoothly);
+// after a longer silence the value holds, then steps (a sensor reports only on change).
+// gapMs 0 = steps only, last value per pixel (setpoints). null breaks the line.
+const linePath = (pts, x, y, x0, x1, gapMs) => {
+  const buckets = [];
+  let cur = null;
+  for (const [t, v] of pts) {
+    const px = Math.round(Math.max(x0, Math.min(x1, x(t))));
+    if (cur && cur.px === px && (v == null) === cur.gapBreak) {
+      if (v != null) { cur.sum += v; cur.n++; cur.last = v; }
+      cur.t2 = t;
+      continue;
+    }
+    cur = { px, t1: t, t2: t, gapBreak: v == null, sum: v ?? 0, n: v == null ? 0 : 1, last: v };
+    buckets.push(cur);
   }
-  if (open && lastX < x1) d += `H${x1}`;
+  let d = '';
+  let prev = null;
+  for (const b of buckets) {
+    if (b.gapBreak) {
+      if (prev) d += `H${b.px}`;
+      prev = null;
+      continue;
+    }
+    const ny = y(gapMs ? b.sum / b.n : b.last).toFixed(1);
+    if (!prev) d += `M${b.px} ${ny}`;
+    else if (b.t1 - prev.t2 <= gapMs) d += `L${b.px} ${ny}`;
+    else d += `H${b.px}V${ny}`;
+    prev = b;
+  }
+  if (prev && prev.px < x1) d += `H${x1}`;
   return d;
 };
 
@@ -212,7 +223,9 @@ const STYLES = `
   svg.chart .track { fill: var(--divider-color, #ddd); }
   svg.chart .cursor { stroke: var(--primary-color); stroke-width: 1.5; stroke-dasharray: 5 4; }
   .graph-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-top: 4px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 0.75rem; }
+  /* Spread over the card width like the range buttons; three columns when one row does not fit. */
+  .legend { flex: 1 1 100%; display: flex; justify-content: space-between; gap: 2px 10px; font-size: 0.75rem; white-space: nowrap; }
+  @container (max-width: 440px) { .legend { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; } }
   .legend i { border-radius: 2px; }
   /* Own full-width row; the buttons share it equally, whatever the card width. */
   .ranges { display: flex; gap: 6px; width: 100%; }
@@ -786,10 +799,9 @@ class GasBoilerCard extends HTMLElement {
     this._geo = { t0, t1, pw, w: W };
     if (this._selT != null && this._selT < t0) this._selT = null;
 
-    const visible = g.series.filter((s) => (this._solo ? this._solo === s.key : !s.soloOnly));
+    const visible = g.series.filter((s) => !this._solo || this._solo === s.key);
     const temps = visible.filter((s) => s.axis === 't');
     const pcts = visible.filter((s) => s.axis === 'p');
-    const flows = visible.filter((s) => s.axis === 'f');
 
     // °C range from the visible lines in the window, in steps of 10 °C, at least 20 °C high.
     // A setpoint of 0 means "no demand", not a temperature: it is not drawn.
@@ -816,11 +828,6 @@ class GasBoilerCard extends HTMLElement {
     if (hi - lo < 20) hi = lo + 20;
     const YT = (v) => CH.t + ((hi - Math.min(Math.max(v, lo), hi)) / (hi - lo)) * ph;
     const YP = (v) => CH.t + ((100 - Math.min(Math.max(v, 0), 100)) / 100) * ph;
-    // Flow axis (l/h): 0 to the window maximum rounded up to 200.
-    let fmax = 0;
-    for (const s of flows) for (const [, v] of data[s.key]) if (v != null) fmax = Math.max(fmax, v);
-    fmax = Math.max(200, Math.ceil(fmax / 200) * 200);
-    const YF = (v) => CH.t + ((fmax - Math.min(Math.max(v, 0), fmax)) / fmax) * ph;
 
     let svg = '';
     // Grid follows the °C axis; the % axis gets its own labels on the right at 0/25/50/75/100.
@@ -836,13 +843,6 @@ class GasBoilerCard extends HTMLElement {
         const y = YP(v).toFixed(1);
         if (!temps.length) svg += `<line class="grid" x1="${CH.l}" x2="${W - CH.r}" y1="${y}" y2="${y}"/>`;
         svg += `<text x="${W - CH.r + 6}" y="${+y + 5}">${v}%</text>`;
-      }
-    }
-    if (flows.length) {
-      for (let i = 0; i <= 4; i++) {
-        const v = (fmax / 4) * i;
-        const y = YF(v).toFixed(1);
-        svg += `<line class="grid" x1="${CH.l}" x2="${W - CH.r}" y1="${y}" y2="${y}"/><text x="${W - CH.r + 4}" y="${+y + 5}">${Math.round(v)}</text>`;
       }
     }
 
@@ -862,10 +862,10 @@ class GasBoilerCard extends HTMLElement {
     }
 
     for (const s of visible) {
-      const yf = s.axis === 't' ? YT : s.axis === 'f' ? YF : YP;
+      const yf = s.axis === 't' ? YT : YP;
       const width = s.axis === 'p' ? 1.2 : 1.8;
       const dash = s.dash ? ' stroke-dasharray="5 3"' : '';
-      svg += `<path d="${stepPath(data[s.key], X, yf, CH.l, W - CH.r)}" fill="none" stroke="${s.color}" stroke-width="${width}" stroke-linejoin="round"${dash}/>`;
+      svg += `<path d="${linePath(data[s.key], X, yf, CH.l, W - CH.r, (s.gap || 0) * 60000)}" fill="none" stroke="${s.color}" stroke-width="${width}" stroke-linejoin="round"${dash}/>`;
     }
 
     // Status band: one rect per run of the same code; unknown/unavailable stays as the grey track.
@@ -923,10 +923,7 @@ class GasBoilerCard extends HTMLElement {
     const fmt = (s, v) => {
       if (v == null) return NA;
       if (s.unit === '%') return `${Math.round(v)}%`;
-      if (s.unit) return `${fmtNum(v)} ${s.unit}`;
-      const st = this._st(s.key);
-      const u = st && st.attributes.unit_of_measurement;
-      return u ? `${fmtNum(v, 0)} ${UNIT_UK[u] || u}` : fmtNum(v, 0);
+      return `${fmtNum(v)} ${s.unit}`;
     };
     // Status at the cursor: colour of its band, words from the status sensor's history
     // («Програма оптимізації», «Код 283»); without them the band name and the code.
@@ -938,8 +935,8 @@ class GasBoilerCard extends HTMLElement {
       const words = text || (b && `${b.label}${b.code == null ? ` (${Math.round(code)})` : ''}`);
       status = b ? ` · <i style="background:${b.color}"></i>${esc(words)}` : ` · ${NA}`;
     }
-    // Dimmed: lines not drawn now (another line is alone, or the flow, drawn only alone).
-    const off = (k) => (this._solo ? this._solo !== k : g.series.find((s) => s.key === k).soloOnly) ? ' off' : '';
+    // Dimmed: lines not drawn now (another line is shown alone).
+    const off = (k) => (this._solo && this._solo !== k ? ' off' : '');
     const html =
       `<span class="ptime">${sel != null ? hhmm(new Date(sel)) : src.live ? 'Зараз' : this._endTxt()}${status}</span>` +
       g.series.map((s) => `<div data-solo="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${esc(fmt(s, valueAt(hist[s.key], t)))}</b></div>`).join('');
@@ -948,7 +945,7 @@ class GasBoilerCard extends HTMLElement {
       this._pinfoHtml = html;
       this._el('pinfo').innerHTML = html;
     }
-    this._setText('phint', this._solo ? 'Показано одну лінію. Натисни на неї ще раз, щоб повернути всі.' : 'Натисни на назву, щоб показати лише цю лінію (потік PC0 видно лише так).');
+    this._setText('phint', this._solo ? 'Показано одну лінію. Натисни на неї ще раз, щоб повернути всі.' : 'Натисни на назву, щоб показати лише цю лінію.');
   }
 }
 
