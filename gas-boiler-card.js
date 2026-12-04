@@ -4,8 +4,9 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.3.3';
+const CARD_VERSION = '0.4.0';
 const CARD_TAG = 'gas-boiler-card';
+const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
 // status sensor (200 heating, 201 DHW tank, 203 standby, 204 pause). Other codes show the status text.
@@ -136,7 +137,9 @@ const fmtHours = (h) => {
 
 const STYLES = `
   /* container-type: the two blocks stack by the CARD width (phone, narrow section), not the screen. */
-  ha-card { display: block; padding: 16px; container-type: inline-size; color: var(--primary-text-color); }
+  /* Fill the grid cell: in a sections view the main card and the graph card in one row get the same height. */
+  :host { display: block; height: 100%; }
+  ha-card { display: block; height: 100%; box-sizing: border-box; padding: 16px; container-type: inline-size; color: var(--primary-text-color); }
   .title { font-size: 1.15rem; font-weight: 600; margin-bottom: 12px; }
   .title:empty { display: none; }
   [data-entity] { cursor: pointer; border-radius: 8px; }
@@ -191,27 +194,33 @@ const STYLES = `
   .chip .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip b { font-weight: 600; white-space: nowrap; }
   .chip[hidden] { display: none; }
-  .chip.err { grid-column: 1 / -1; flex-wrap: wrap; }
-  .chip.err .lbl { flex: none; }
-  .chip.err b { white-space: normal; overflow-wrap: anywhere; margin-left: auto; text-align: right; }
+  /* The error text is long: always on its own line, left-aligned under the label. */
+  .chip.err { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 2px 6px; }
+  .chip.err b { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
 
-  .today { border-top: 1px solid var(--divider-color, #ddd); padding-top: 10px; }
-  .today-title { font-size: 0.8rem; margin-bottom: 6px; }
+  /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
+  .today-title { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; --mdc-icon-size: 18px; }
   .today-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .stat { padding: 2px 4px; }
-  .stat .k { font-size: 0.75rem; }
-  .stat .v { font-weight: 700; font-size: 0.95rem; }
+  @container (max-width: 280px) { .today-grid { grid-template-columns: 1fr; } }
+  .stat { --c: var(--secondary-text-color); min-width: 0; padding: 8px 10px; border-radius: 8px;
+    background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); }
+  .stat.heat { --c: #ff7043; }
+  .stat.dhw { --c: #4aa8ff; }
+  .stat.pause { --c: #f5b400; }
+  .stat .k { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--secondary-text-color); }
+  .stat .k::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
+  .stat .v { font-weight: 700; font-size: 1.05rem; margin-top: 2px; }
   .stat .n { font-size: 0.75rem; }
   .stat .n:empty { display: none; }
 
-  .graph { border-top: 1px solid var(--divider-color, #ddd); padding-top: 10px; margin-top: 10px; }
   .pinfo { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 16px; font-size: 0.85rem; color: var(--secondary-text-color); margin-bottom: 6px; }
   @container (max-width: 300px) { .pinfo { grid-template-columns: 1fr; } }
   .pinfo .ptime { grid-column: 1 / -1; color: var(--primary-color); font-weight: 600; }
   .pinfo div { display: flex; justify-content: space-between; gap: 8px; }
-  .pinfo [data-solo] { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; }
-  .pinfo [data-solo]:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); }
+  .pinfo [data-line] { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; }
+  .pinfo [data-line]:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); }
   .pinfo .off { opacity: 0.35; }
+  .pinfo .off span { text-decoration: line-through; }
   .pinfo i, .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
   .pinfo b { color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
   .phint { font-size: 0.75rem; margin-bottom: 4px; }
@@ -249,13 +258,22 @@ const STYLES = `
 `;
 
 class GasBoilerCard extends HTMLElement {
+  // Two cards in one file: this one (status, temperatures, today) and the graph card (subclass below).
+  get _graphOnly() {
+    return false;
+  }
+
   setConfig(config) {
-    if (typeof config.status !== 'string' || !config.status) {
+    if (this._graphOnly) {
+      if (!SERIES.some((s) => typeof config[s.key] === 'string' && config[s.key])) {
+        throw new Error(`${GRAPH_TAG}: set at least one line, e.g. "flow" (an entity ID)`);
+      }
+    } else if (typeof config.status !== 'string' || !config.status) {
       throw new Error(`${CARD_TAG}: "status" is required (an entity ID, e.g. the gas_boiler_status sensor)`);
     }
     this._config = {
-      title: 'Газовий котел',
-      graph_hours: 6, // range shown first (1, 3, 6, 12 or 24 h); 0 hides the graph
+      title: this._graphOnly ? 'Графік котла' : 'Газовий котел',
+      graph_hours: 6, // graph card: range shown first (1, 3, 6, 12 or 24 h)
       ...config,
     };
     // New config may name other entities: drop history loaded for the old ones.
@@ -268,7 +286,7 @@ class GasBoilerCard extends HTMLElement {
     this._gen = (this._gen || 0) + 1;
     const h = Number(this._config.graph_hours);
     this._hours = RANGES.includes(h) ? h : RANGES.find((r) => r >= h) || HISTORY_HOURS;
-    this._solo = null;
+    this._off = new Set(); // keys of lines hidden by a tap on their name
     this._selT = null;
     this._geo = null;
     this._end = null;  // null = live (last N hours up to now); else end of a past period, ms
@@ -287,12 +305,13 @@ class GasBoilerCard extends HTMLElement {
 
   // Masonry view: units of 50 px, used only to balance columns.
   getCardSize() {
-    return 12; // with the graph
+    return this._graphOnly ? 8 : 7;
   }
 
-  // Sections view: full width by default; at 6 of 12 columns the two blocks stack (container query).
+  // Sections view: half width each, so the two cards sit side by side; at 6 of 12 columns the two
+  // blocks of the main card stack (container query).
   getGridOptions() {
-    return { columns: 12, rows: 'auto', min_columns: 6 };
+    return { columns: 6, rows: 'auto', min_columns: 6 };
   }
 
   static getStubConfig() {
@@ -404,6 +423,7 @@ class GasBoilerCard extends HTMLElement {
         <div class="title" id="title"></div>
         <div class="nolink" data-key="link"><ha-icon icon="mdi:lan-disconnect"></ha-icon>Немає зв'язку з котлом</div>
         <div class="body">
+          ${this._graphOnly ? '' : `
           <div class="mode" id="mode">
             <div class="mode-icon"><ha-icon id="mode-icon" icon="mdi:help-circle-outline"></ha-icon></div>
             <div class="mode-text" data-key="status">
@@ -444,13 +464,15 @@ class GasBoilerCard extends HTMLElement {
           </div>
 
           <div class="today">
-            <div class="today-title muted">Сьогодні</div>
+            <div class="today-title muted"><ha-icon icon="mdi:calendar-today"></ha-icon>Сьогодні</div>
             <div class="today-grid">
-              <div class="stat" data-key="heating_time_today"><div class="k muted">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
-              <div class="stat" data-key="dhw_time_today"><div class="k muted">ГВП</div><div class="v num" id="t-dhw">${NA}</div><div class="n muted num" id="n-dhw" data-key="dhw_count_today"></div></div>
-              <div class="stat" data-key="pause_time_today"><div class="k muted">Пауза</div><div class="v num" id="t-pause">${NA}</div><div class="n muted num" id="n-pause" data-key="pause_count_today"></div></div>
+              <div class="stat heat" data-key="heating_time_today"><div class="k">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
+              <div class="stat dhw" data-key="dhw_time_today"><div class="k">ГВП</div><div class="v num" id="t-dhw">${NA}</div><div class="n muted num" id="n-dhw" data-key="dhw_count_today"></div></div>
+              <div class="stat pause" data-key="pause_time_today"><div class="k">Пауза</div><div class="v num" id="t-pause">${NA}</div><div class="n muted num" id="n-pause" data-key="pause_count_today"></div></div>
             </div>
           </div>
+          `}
+          ${this._graphOnly ? `
           <div class="graph nodata" id="graph" hidden>
             <div class="pinfo" id="pinfo"></div>
             <div class="phint muted" id="phint"></div>
@@ -465,6 +487,7 @@ class GasBoilerCard extends HTMLElement {
               <div class="ranges" id="ranges"></div>
             </div>
           </div>
+          ` : ''}
         </div>
       </ha-card>`;
     // textContent / dataset, not innerHTML: the title and entity IDs come from user YAML.
@@ -497,7 +520,11 @@ class GasBoilerCard extends HTMLElement {
     const linkSt = this._st('link');
     const offline = !!this._config.link && (!linkSt || linkSt.state !== 'on');
     this._setClass('card', 'offline', offline);
+    if (!this._graphOnly) this._updateMain();
+    this._updateGraph();
+  }
 
+  _updateMain() {
     // ----- big line -----
     const code = this._code();
     const statusText = this._text('status');
@@ -566,15 +593,13 @@ class GasBoilerCard extends HTMLElement {
     };
     this._setText('n-dhw', count('dhw_count_today'));
     this._setText('n-pause', count('pause_count_today'));
-
-    this._updateGraph();
   }
 
   // ---------- graph ----------
 
   _graphKeys() {
     const c = this._config;
-    if (!(Number(c.graph_hours) > 0)) return null;
+    if (!this._graphOnly) return null; // the graph lives only in the graph card
     const series = SERIES.filter((s) => c[s.key]);
     if (!series.length) return null;
     return { series, band: !!c.service_code };
@@ -582,6 +607,7 @@ class GasBoilerCard extends HTMLElement {
 
   _buildGraph() {
     const g = this._graphKeys();
+    if (!this._el('graph')) return; // main card: no graph in it
     this._el('graph').hidden = !g;
     if (!g) return;
     // Our own labels and constant colours only, so innerHTML is safe here.
@@ -611,9 +637,12 @@ class GasBoilerCard extends HTMLElement {
       this._showPoint();
     });
     this._el('pinfo').addEventListener('click', (e) => {
-      const item = e.target.closest('[data-solo]');
+      // Like the Deye app: a tap on a name hides that line, another tap shows it again.
+      const item = e.target.closest('[data-line]');
       if (!item) return;
-      this._solo = this._solo === item.dataset.solo ? null : item.dataset.solo;
+      const k = item.dataset.line;
+      if (this._off.has(k)) this._off.delete(k);
+      else this._off.add(k);
       this._drawGraph();
     });
     this._el('ranges').addEventListener('click', (e) => {
@@ -638,7 +667,8 @@ class GasBoilerCard extends HTMLElement {
   // One history request (history/history_during_period, as the HA frontend's fetchDateWS).
   // `status` (text) is loaded too: the readout shows its words at the cursor, the card keeps no code table.
   async _fetchHistory(g, start, end) {
-    const keys = g.series.map((s) => s.key).concat(g.band ? ['service_code', 'status'] : []);
+    // `status` is optional on the graph card: only keys set in the YAML are asked for.
+    const keys = g.series.map((s) => s.key).concat(g.band ? ['service_code', 'status'] : []).filter((k) => this._config[k]);
     const ids = [...new Set(keys.map((k) => this._config[k]))];
     const res = await this._hass.callWS({
       type: 'history/history_during_period',
@@ -799,7 +829,7 @@ class GasBoilerCard extends HTMLElement {
     this._geo = { t0, t1, pw, w: W };
     if (this._selT != null && this._selT < t0) this._selT = null;
 
-    const visible = g.series.filter((s) => !this._solo || this._solo === s.key);
+    const visible = g.series.filter((s) => !this._off.has(s.key));
     const temps = visible.filter((s) => s.axis === 't');
     const pcts = visible.filter((s) => s.axis === 'p');
 
@@ -935,22 +965,35 @@ class GasBoilerCard extends HTMLElement {
       const words = text || (b && `${b.label}${b.code == null ? ` (${Math.round(code)})` : ''}`);
       status = b ? ` · <i style="background:${b.color}"></i>${esc(words)}` : ` · ${NA}`;
     }
-    // Dimmed: lines not drawn now (another line is shown alone).
-    const off = (k) => (this._solo && this._solo !== k ? ' off' : '');
+    // Dimmed: lines hidden by a tap on their name.
+    const off = (k) => (this._off.has(k) ? ' off' : '');
     const html =
       `<span class="ptime">${sel != null ? hhmm(new Date(sel)) : src.live ? 'Зараз' : this._endTxt()}${status}</span>` +
-      g.series.map((s) => `<div data-solo="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${esc(fmt(s, valueAt(hist[s.key], t)))}</b></div>`).join('');
+      g.series.map((s) => `<div data-line="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${esc(fmt(s, valueAt(hist[s.key], t)))}</b></div>`).join('');
     // set hass comes often; rewrite the readout only when its text changed.
     if (html !== this._pinfoHtml) {
       this._pinfoHtml = html;
       this._el('pinfo').innerHTML = html;
     }
-    this._setText('phint', this._solo ? 'Показано одну лінію. Натисни на неї ще раз, щоб повернути всі.' : 'Натисни на назву, щоб показати лише цю лінію.');
+    this._setText('phint', 'Натисни на назву, щоб сховати або показати лінію.');
+  }
+}
+
+class GasBoilerGraphCard extends GasBoilerCard {
+  get _graphOnly() {
+    return true;
+  }
+
+  static getStubConfig() {
+    return { flow: '' };
   }
 }
 
 if (!customElements.get(CARD_TAG)) {
   customElements.define(CARD_TAG, GasBoilerCard);
+}
+if (!customElements.get(GRAPH_TAG)) {
+  customElements.define(GRAPH_TAG, GasBoilerGraphCard);
 }
 
 window.customCards = window.customCards || [];
@@ -958,6 +1001,11 @@ window.customCards.push({
   type: CARD_TAG,
   name: 'Gas Boiler Card',
   description: 'Read-only: what the gas boiler heats now (heating or DHW tank), key temperatures, today stats.',
+});
+window.customCards.push({
+  type: GRAPH_TAG,
+  name: 'Gas Boiler Graph Card',
+  description: 'Read-only: the gas boiler graph (temperatures, burner, pump, status band) as a card of its own.',
 });
 
 console.info(`%c ${CARD_TAG} ${CARD_VERSION} `, 'background:#ff7043;color:#fff;border-radius:3px');

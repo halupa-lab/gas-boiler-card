@@ -1,12 +1,15 @@
 # Gas Boiler Card
 
-Home Assistant card for a gas boiler: at a glance, what the boiler heats right now (space heating or the DHW tank), the key temperatures and today's time per mode.
+Two Home Assistant cards for a gas boiler, in one file:
+
+- **Gas Boiler Card** (`custom:gas-boiler-card`): at a glance, what the boiler heats right now (space heating or the DHW tank), the key temperatures and today's time per mode.
+- **Gas Boiler Graph Card** (`custom:gas-boiler-graph-card`): the graph of the last hours, e.g. to the right of the main card.
 
 Made for a Bosch Condens 5700i W read through [EMS-ESP](https://github.com/emsesp/EMS-ESP32), but every entity comes from the card YAML.
 
-One JavaScript file, no build step, no dependencies. **Read-only:** the card never calls services and never shows controls. Clicking an item opens the standard Home Assistant dialog of its entity (history), nothing else. Boiler `number` entities (flow setpoint) are only displayed as values.
+One JavaScript file, no build step, no dependencies. **Read-only:** the cards never call services and never shows controls. Clicking an item opens the standard Home Assistant dialog of its entity (history), nothing else. Boiler `number` entities (flow setpoint) are only displayed as values.
 
-## What it shows
+## What the main card shows
 
 - Big line: «Опалення» / «Бойлер ГВП» / «Пауза» / «Очікування», or the status text for other codes; below it the full status text and the 3-way valve position.
 - Flame icon (on / off) and burner power, %.
@@ -14,11 +17,14 @@ One JavaScript file, no build step, no dependencies. **Read-only:** the card nev
 - Heat block °C, system pressure, pump modulation %, PC0 flow (unit as Home Assistant reports it) in two columns (one on a narrow card), and the last error.
 - «Немає зв'язку з котлом» when the link sensor is off or unavailable; the values below are faded (they are the last ones received).
 - Today: time in heating (200), DHW (201) and pause (204), and the number of DHW and pause periods.
-- Graph for the last 1 / 3 / 6 / 12 / 24 hours (buttons under it): flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on the °C axis, burner power and pump modulation on the % axis, and a coloured status band: heating (200), DHW (201), pause (204), optimisation program (202), standby (203), other. Gaps mean no data. The PC0 flow is not on the graph, only in the chips above.
-- ‹ › under the graph step back and forward in time: with 24 h by calendar days (02.12, 01.12, …), with shorter ranges by round periods (e.g. 12:00–18:00). Tap the date to return to the live view. Past periods are loaded from the recorder when you open them; how far back depends on the recorder's `purge_keep_days` (10 days by default).
-- Move the mouse or a finger over the graph: the values at that moment and the status in words (from the `status` sensor's history, e.g. «Програма оптимізації», «Код 283») are shown above it; without a cursor they show «Зараз». Tap a name to show only that line, tap it again for all lines.
 - `unavailable` / `unknown` / missing values are shown as «—», never as 0.
 - Light and dark theme follow the Home Assistant theme.
+
+## What the graph card shows
+
+- Graph for the last 1 / 3 / 6 / 12 / 24 hours (buttons under it): flow, flow setpoint (dashed; 0 = no demand is left out), heat block and DHW tank on the °C axis, burner power and pump modulation on the % axis, and a coloured status band: heating (200), DHW (201), pause (204), optimisation program (202), standby (203), other. Gaps mean no data. The PC0 flow is not on the graph, only in the main card.
+- ‹ › under the graph step back and forward in time: with 24 h by calendar days (02.12, 01.12, …), with shorter ranges by round periods (e.g. 12:00–18:00). Tap the date to return to the live view. Past periods are loaded from the recorder when you open them; how far back depends on the recorder's `purge_keep_days` (10 days by default).
+- Move the mouse or a finger over the graph: the values at that moment and the status in words (from the `status` sensor's history, e.g. «Програма оптимізації», «Код 283») are shown above it; without a cursor they show «Зараз». Tap a name to hide that line (it is greyed out and struck through), tap it again to show it, so any pair of lines can be compared.
 
 ## Install (HACS)
 
@@ -26,11 +32,15 @@ One JavaScript file, no build step, no dependencies. **Read-only:** the card nev
 2. Open **Gas Boiler Card** in HACS → Download.
 3. Reload the browser page.
 
-HACS adds the dashboard resource automatically. Updates come as new releases in HACS.
+HACS adds the dashboard resource automatically; it holds both cards. Updates come as new releases in HACS.
 
 ## Add to a dashboard
 
 Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card with YAML. Full example with EMS-ESP entity IDs: [examples/bosch-ems-esp.yaml](examples/bosch-ems-esp.yaml).
+
+Graph card: search "Gas Boiler Graph Card", or a Manual card; example: [examples/bosch-ems-esp-graph.yaml](examples/bosch-ems-esp-graph.yaml). In a sections view both cards take half the width by default, so they sit side by side.
+
+### Main card keys
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -52,8 +62,18 @@ Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card w
 | `last_error_text` | no | Sensor with the error as text (state) and attributes `code` and `approx_time`, e.g. `sensor.gas_boiler_last_error` from gas-boiler-packages. When it has a value, the card shows «code — text (≈ time)» instead of the bare code |
 | `heating_time_today` / `dhw_time_today` / `pause_time_today` | no | Hours today (e.g. `history_stats`) |
 | `dhw_count_today` / `pause_count_today` | no | Number of periods today |
-| `graph_hours` | no | Range shown first: `1`, `3`, `6`, `12` or `24` hours. Default `6`; `0` hides the graph. The graph uses `flow`, `flow_setpoint`, `heatblock`, `dhw_temp`, `burner_power`, `pump_modulation` (those that are set) and `service_code` for the status band |
 | `title` | no | Card title; `''` hides it. Default «Газовий котел» |
+
+### Graph card keys
+
+| Key | Required | Meaning |
+|---|---|---|
+| `flow`, `flow_setpoint`, `heatblock`, `dhw_temp`, `burner_power`, `pump_modulation` | at least one | Lines, same entities as in the main card |
+| `service_code` | no | Status band under the graph |
+| `status` | no | Status in words at the cursor (from its history) |
+| `link` | no | Same as in the main card: «Немає зв'язку з котлом» and faded graph |
+| `graph_hours` | no | Range shown first: `1`, `3`, `6`, `12` or `24` hours. Default `6` |
+| `title` | no | Card title; `''` hides it. Default «Графік котла» |
 
 Codes used for the big line: 200 heating, 201 DHW tank, 203 standby, 204 pause (Bosch service codes). Any other code shows the status sensor's text.
 

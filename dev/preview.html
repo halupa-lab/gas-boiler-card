@@ -70,6 +70,7 @@
   <button data-theme-btn="light">Світла</button>
 </div>
 <div class="bar" id="widths"></div>
+
 <div class="cards" id="cards"></div>
 
 <script type="module">
@@ -191,15 +192,32 @@
     return { callWS, states };
   };
 
-  // One card; the buttons only change its container width, like resizing a dashboard column.
-  const box = document.createElement('div');
+  // The main card and the graph card side by side (two dashboard columns).
+  // The width buttons change each column's width, like resizing a dashboard column.
+  const cardsEl = document.getElementById('cards');
+  cardsEl.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:stretch'; // like one row of a sections grid
   const label = document.createElement('small');
-  const card = document.createElement('gas-boiler-card');
-  card.setConfig(CONFIG);
-  box.append(label, card);
-  document.getElementById('cards').append(box);
+  let cards = [];
+  let width = 450;
+  const configs = () => [CONFIG, { ...CONFIG, type: 'custom:gas-boiler-graph-card' }];
+  const build = () => {
+    cardsEl.replaceChildren();
+    cards = configs().map((cfg, i) => {
+      const col = document.createElement('div');
+      col.style.cssText = `width:${width}px;display:flex;flex-direction:column`;
+      if (i === 0) col.append(label);
+      else col.append(Object.assign(document.createElement('small'), { textContent: '\u00a0' })); // same top as the first column
+      const card = document.createElement(i === 0 ? 'gas-boiler-card' : 'gas-boiler-graph-card');
+      card.setConfig(cfg);
+      card.style.flex = '1';
+      col.append(card);
+      cardsEl.append(col);
+      return card;
+    });
+  };
   const setWidth = (w) => {
-    box.style.width = `${w}px`;
+    width = w;
+    cardsEl.querySelectorAll(':scope > div').forEach((c) => (c.style.width = `${w}px`));
     label.textContent = `${w}px`;
     document.querySelectorAll('#widths button').forEach((b) => (b.style.fontWeight = Number(b.textContent) === w ? 'bold' : ''));
   };
@@ -209,14 +227,19 @@
     b.onclick = () => setWidth(w);
     document.getElementById('widths').append(b);
   }
+  build();
   setWidth(450);
 
   // HA passes a NEW hass object on every change; do the same so update paths are exercised.
   const show = (name) => {
     historyMode = SCENARIOS[name].history || 'ok';
-    card.setConfig(CONFIG); // drops loaded history, so every scenario loads it again
-    card.hass = hassFor(SCENARIOS[name]);
+    const cfgs = configs();
+    cards.forEach((card, i) => {
+      card.setConfig(cfgs[i]); // drops loaded history, so every scenario loads it again
+      card.hass = hassFor(SCENARIOS[name]);
+    });
   };
+
   // Real HA opens the more-info dialog on this event; here it is only logged.
   document.addEventListener('hass-more-info', (e) => console.info('hass-more-info', e.detail.entityId));
   for (const name of Object.keys(SCENARIOS)) {

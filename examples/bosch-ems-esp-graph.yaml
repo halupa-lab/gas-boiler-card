@@ -1,0 +1,13 @@
+# Graph card, e.g. to the right of the main card (examples/bosch-ems-esp.yaml).
+# Same entity IDs as the main card; at least one line is required, `status` is optional (status text at the cursor).
+type: custom:gas-boiler-graph-card
+status: sensor.gas_boiler_status
+service_code: sensor.boiler_servicecodenumber
+link: binary_sensor.boiler_08_status
+flow: sensor.boiler_curflowtemp
+flow_setpoint: number.boiler_selflowtemp
+heatblock: sensor.boiler_heatblock
+dhw_temp: sensor.boiler_dhw_curtemp
+burner_power: sensor.boiler_curburnpow
+pump_modulation: sensor.boiler_heatingpumpmod
+graph_hours: 6
