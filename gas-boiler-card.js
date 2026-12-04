@@ -4,9 +4,11 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.4.0';
+const CARD_VERSION = '0.5.0';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
+const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
+const ERR_TAG = 'gas-boiler-error-log-card'; // list of the last errors
 
 // Short names for the big line. Codes: Bosch service manual as used by the gas-boiler-packages
 // status sensor (200 heating, 201 DHW tank, 203 standby, 204 pause). Other codes show the status text.
@@ -308,10 +310,10 @@ class GasBoilerCard extends HTMLElement {
     return this._graphOnly ? 8 : 7;
   }
 
-  // Sections view: half width each, so the two cards sit side by side; at 6 of 12 columns the two
-  // blocks of the main card stack (container query).
+  // Sections view: the whole section by default (a section is one narrow column of the view).
+  // Side by side: a wider section (column_span: 2) with `grid_options: columns: 12` on each card.
   getGridOptions() {
-    return { columns: 6, rows: 'auto', min_columns: 6 };
+    return { columns: 12, rows: 'auto', min_columns: 6 };
   }
 
   static getStubConfig() {
@@ -989,11 +991,354 @@ class GasBoilerGraphCard extends GasBoilerCard {
   }
 }
 
+// ---------- mode log card ----------
+
+// Steps shorter than this are left out of the log: the burner start (283, 284) lasts seconds and
+// would push the real modes out of the list.
+const LOG_MIN_MS = 60 * 1000;
+const stateText = (x) => (['unavailable', 'unknown', ''].includes(x) ? null : x);
+const fmtDur = (ms) => {
+  const total = Math.round(ms / 60000);
+  if (total < 1) return '<1 хв';
+  const hh = Math.floor(total / 60);
+  const mm = total % 60;
+  return hh ? `${hh} год ${mm} хв` : `${mm} хв`;
+};
+const dayLabel = (d) => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const day = new Date(d);
+  day.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 86400000);
+  return diff === 0 ? 'Сьогодні' : diff === 1 ? 'Вчора' : `${pad2(day.getDate())}.${pad2(day.getMonth() + 1)}`;
+};
+
+const LOG_STYLES = `
+  /* The list fills the card and scrolls: next to other cards in one row it takes their height. */
+  .lwrap { display: flex; flex-direction: column; height: 100%; }
+  .log { flex: 1 1 0; min-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; margin: 0 -4px; }
+  .day { font-size: 0.8rem; font-weight: 600; color: var(--secondary-text-color); padding: 8px 8px 2px; }
+  .day:first-child { padding-top: 0; }
+  .row { display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 8px; padding: 5px 8px; font-size: 0.9rem; }
+  .row:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); }
+  .row.now { background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); font-weight: 600; }
+  .row i { width: 8px; height: 8px; border-radius: 2px; }
+  .row .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .d { font-size: 0.8rem; white-space: nowrap; }
+  .msg { padding: 8px; }
+  .row.err i { background: var(--error-color, #db4437); border-radius: 50%; }
+  .row.err .txt { white-space: normal; overflow-wrap: anywhere; }
+`;
+
+// Read-only list of the boiler's last modes (status sensor history), newest first, with the time
+// each one started and how long it lasted. A tap opens the status sensor's own dialog.
+class GasBoilerLogCard extends HTMLElement {
+  setConfig(config) {
+    if (typeof config.status !== 'string' || !config.status) {
+      throw new Error(`${LOG_TAG}: "status" is required (an entity ID, e.g. the gas_boiler_status sensor)`);
+    }
+    this._config = { title: 'Режими котла', hours: 24, max_items: 30, ...config };
+    this._raw = null;   // { status: [[t, text]], code: [[t, n]] }
+    this._at = 0;       // when the last full load started
+    this._drawnAt = 0;
+    this._loading = false;
+    this._error = false;
+    this._gen = (this._gen || 0) + 1;
+    this._html = '';
+    this._built = false;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._config) this._render();
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: 'auto', min_columns: 4 };
+  }
+
+  static getStubConfig() {
+    return { status: '' };
+  }
+
+  _render() {
+    if (!this._built) this._build();
+    if (Date.now() - this._at > HISTORY_REFETCH_MS) {
+      this._load();
+      return;
+    }
+    // Durations tick: redraw at most every 30 s, or at once when a new mode came in.
+    if (this._appendLive() || Date.now() - this._drawnAt > LIVE_REDRAW_MS) this._draw();
+  }
+
+  _build() {
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: 'open' });
+      const open = (el) => {
+        if (!el || !el.dataset.entity) return;
+        this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId: el.dataset.entity }, bubbles: true, composed: true }));
+      };
+      this.shadowRoot.addEventListener('click', (e) => open(e.target.closest('[data-entity]')));
+      this.shadowRoot.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const el = e.target.closest('[data-entity]');
+        if (!el) return;
+        e.preventDefault();
+        open(el);
+      });
+    }
+    this.shadowRoot.innerHTML = `
+      <style>${STYLES}${LOG_STYLES}</style>
+      <ha-card>
+        <div class="lwrap">
+          <div class="title" id="title"></div>
+          <div class="log" id="log"><div class="msg muted">Завантаження історії…</div></div>
+        </div>
+      </ha-card>`;
+    this.shadowRoot.getElementById('title').textContent = this._config.title || '';
+    this._built = true;
+  }
+
+  // Same call as the graph (history/history_during_period, as the HA frontend's fetchDateWS).
+  async _load() {
+    if (this._loading || !this._hass.callWS) return;
+    this._loading = true;
+    this._at = Date.now();
+    const gen = this._gen;
+    const c = this._config;
+    const end = Date.now();
+    const start = end - Math.max(1, Number(c.hours) || 24) * 3600 * 1000;
+    try {
+      const res = await this._hass.callWS({
+        type: 'history/history_during_period',
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        entity_ids: [c.status, c.service_code].filter(Boolean),
+        minimal_response: true,
+        no_attributes: true,
+      });
+      if (gen !== this._gen) return;
+      const conv = (id, val) => (id ? res[id] || [] : []).map((x) => [(x.lc || x.lu) * 1000, val(x.s)]);
+      this._raw = { start, status: conv(c.status, stateText), code: conv(c.service_code, parseNum) };
+      this._error = false;
+    } catch (err) {
+      if (gen !== this._gen) return;
+      console.warn(`${LOG_TAG}: history`, err);
+      this._error = true;
+    } finally {
+      if (gen === this._gen) {
+        this._loading = false;
+        this._draw();
+      }
+    }
+  }
+
+  // New states from hass between full loads. True if something was added.
+  _appendLive() {
+    if (!this._raw) return false;
+    let added = false;
+    const add = (key, pts, val) => {
+      const st = this._config[key] && this._hass.states[this._config[key]];
+      if (!st) return;
+      const t = Date.parse(st.last_changed);
+      const last = pts[pts.length - 1];
+      if (last && t <= last[0]) return;
+      pts.push([t, val(st.state)]);
+      added = true;
+    };
+    add('status', this._raw.status, stateText);
+    add('service_code', this._raw.code, parseNum);
+    return added;
+  }
+
+  // Runs of the same text; short steps dropped, then neighbours with the same text joined again.
+  _entries() {
+    const pts = this._raw.status;
+    let runs = [];
+    for (const [t, text] of pts) {
+      const last = runs[runs.length - 1];
+      if (last && last.text === text) continue;
+      runs.push({ t, text });
+    }
+    const now = Date.now();
+    runs = runs.filter((r, i) => i === runs.length - 1 || runs[i + 1].t - r.t >= LOG_MIN_MS);
+    const out = [];
+    for (const r of runs) {
+      const last = out[out.length - 1];
+      if (last && last.text === r.text) continue;
+      out.push(r);
+    }
+    return out.map((r, i) => ({
+      ...r,
+      end: i + 1 < out.length ? out[i + 1].t : null,
+      dur: (i + 1 < out.length ? out[i + 1].t : now) - r.t,
+      // The first state is the one at the window start: it began earlier.
+      clipped: i === 0 && r.t <= this._raw.start + 1000,
+      // The code may arrive a moment before or after the text: take it a few seconds in.
+      code: valueAt(this._raw.code, r.t + 5000),
+    }));
+  }
+
+  _draw() {
+    this._drawnAt = Date.now();
+    let html;
+    if (!this._raw) {
+      html = `<div class="msg muted">${this._error ? 'Історія недоступна' : 'Завантаження історії…'}</div>`;
+    } else {
+      const list = this._entries().reverse().slice(0, Math.max(1, Number(this._config.max_items) || 30));
+      if (!list.length) html = '<div class="msg muted">Немає даних за цей час</div>';
+      else {
+        const id = esc(this._config.status);
+        let day = '';
+        html = '';
+        list.forEach((e, i) => {
+          const d = dayLabel(e.t);
+          if (d !== day) {
+            html += `<div class="day">${d}</div>`;
+            day = d;
+          }
+          const color = e.text == null ? 'var(--disabled-text-color, #888)' : e.code == null ? bandOf(null).color : bandOf(Math.round(e.code)).color;
+          const time = `${e.clipped ? '≤ ' : ''}${hhmm(new Date(e.t))}`;
+          const dur = i === 0 && e.end == null ? `триває ${fmtDur(e.dur)}` : fmtDur(e.dur);
+          html += `<div class="row${i === 0 && e.end == null ? ' now' : ''}" data-entity="${id}" tabindex="0" role="button">` +
+            `<span class="num">${time}</span><i style="background:${color}"></i>` +
+            `<span class="txt">${esc(e.text == null ? 'Немає даних' : e.text)}</span><span class="d muted num">${dur}</span></div>`;
+        });
+      }
+    }
+    if (html !== this._html) {
+      this._html = html;
+      this.shadowRoot.getElementById('log').innerHTML = html;
+    }
+  }
+}
+
+// ---------- error log card ----------
+
+// Read-only list of the boiler's last errors from the history of the error text sensor
+// (e.g. sensor.gas_boiler_last_error: state = text, attributes code, approx_time, raw).
+// The same error can come again with the same text: only its attributes change, so the history is
+// read with attributes and without the "significant changes only" filter (history/history_during_period
+// in HA core: significant_changes_only, no_attributes, minimal_response).
+class GasBoilerErrorLogCard extends GasBoilerLogCard {
+  setConfig(config) {
+    if (typeof config.last_error_text !== 'string' || !config.last_error_text) {
+      throw new Error(`${ERR_TAG}: "last_error_text" is required (an entity ID, e.g. the gas_boiler_last_error sensor)`);
+    }
+    // Errors are rare: look back over the recorder's default 10 days.
+    super.setConfig({ title: 'Журнал помилок', days: 10, max_items: 30, status: config.last_error_text, ...config });
+  }
+
+  static getStubConfig() {
+    return { last_error_text: '' };
+  }
+
+  async _load() {
+    if (this._loading || !this._hass.callWS) return;
+    this._loading = true;
+    this._at = Date.now();
+    const gen = this._gen;
+    const id = this._config.last_error_text;
+    const end = Date.now();
+    const start = end - Math.max(1, Number(this._config.days) || 10) * 86400 * 1000;
+    try {
+      const res = await this._hass.callWS({
+        type: 'history/history_during_period',
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        entity_ids: [id],
+        significant_changes_only: false,
+        minimal_response: false,
+        no_attributes: false,
+      });
+      if (gen !== this._gen) return;
+      this._raw = { errors: [] };
+      let attrs = {};
+      for (const x of res[id] || []) {
+        if (x.a) attrs = x.a; // compressed states may leave out unchanged attributes
+        this._addError(x.s, attrs, (x.lc || x.lu) * 1000);
+      }
+      this._error = false;
+    } catch (err) {
+      if (gen !== this._gen) return;
+      console.warn(`${ERR_TAG}: history`, err);
+      this._error = true;
+    } finally {
+      if (gen === this._gen) {
+        this._loading = false;
+        this._draw();
+      }
+    }
+  }
+
+  // One error per new `raw` (the EMS-ESP text with the boiler uptime); unavailable states are skipped,
+  // so a gateway restart does not repeat the last error. True if it was new.
+  _addError(state, a, seen) {
+    const text = stateText(state);
+    if (text == null) return false;
+    const key = a.raw != null ? String(a.raw) : `${a.code}|${a.approx_time}|${text}`;
+    const list = this._raw.errors;
+    if (list.length && list[list.length - 1].key === key) return false;
+    const at = a.approx_time ? Date.parse(a.approx_time) : NaN;
+    list.push({ key, text, code: a.code, t: Number.isFinite(at) ? at : seen, approx: Number.isFinite(at) });
+    return true;
+  }
+
+  _appendLive() {
+    if (!this._raw) return false;
+    const st = this._hass.states[this._config.last_error_text];
+    return !!st && this._addError(st.state, st.attributes || {}, Date.parse(st.last_changed));
+  }
+
+  _draw() {
+    this._drawnAt = Date.now();
+    let html;
+    if (!this._raw) {
+      html = `<div class="msg muted">${this._error ? 'Історія недоступна' : 'Завантаження історії…'}</div>`;
+    } else {
+      const list = [...this._raw.errors].sort((x, y) => y.t - x.t).slice(0, Math.max(1, Number(this._config.max_items) || 30));
+      if (!list.length) html = '<div class="msg muted">Помилок за цей час немає</div>';
+      else {
+        const id = esc(this._config.last_error_text);
+        let day = '';
+        html = '';
+        for (const e of list) {
+          const d = dayLabel(e.t);
+          if (d !== day) {
+            html += `<div class="day">${d}</div>`;
+            day = d;
+          }
+          // approx_time comes from the boiler's uptime: "≈". Without it: when HA saw the change.
+          const code = e.code != null && !e.text.includes(String(e.code)) ? `<b class="num">${esc(e.code)}</b> ` : '';
+          html += `<div class="row err" data-entity="${id}" tabindex="0" role="button">` +
+            `<span class="num">${e.approx ? '≈' : ''}${hhmm(new Date(e.t))}</span><i></i>` +
+            `<span class="txt">${code}${esc(e.text)}</span><span class="d"></span></div>`;
+        }
+      }
+    }
+    if (html !== this._html) {
+      this._html = html;
+      this.shadowRoot.getElementById('log').innerHTML = html;
+    }
+  }
+}
+
 if (!customElements.get(CARD_TAG)) {
   customElements.define(CARD_TAG, GasBoilerCard);
 }
 if (!customElements.get(GRAPH_TAG)) {
   customElements.define(GRAPH_TAG, GasBoilerGraphCard);
+}
+if (!customElements.get(LOG_TAG)) {
+  customElements.define(LOG_TAG, GasBoilerLogCard);
+}
+if (!customElements.get(ERR_TAG)) {
+  customElements.define(ERR_TAG, GasBoilerErrorLogCard);
 }
 
 window.customCards = window.customCards || [];
@@ -1006,6 +1351,16 @@ window.customCards.push({
   type: GRAPH_TAG,
   name: 'Gas Boiler Graph Card',
   description: 'Read-only: the gas boiler graph (temperatures, burner, pump, status band) as a card of its own.',
+});
+window.customCards.push({
+  type: LOG_TAG,
+  name: 'Gas Boiler Log Card',
+  description: 'Read-only: the last boiler modes from the status history, with start time and duration.',
+});
+window.customCards.push({
+  type: ERR_TAG,
+  name: 'Gas Boiler Error Log Card',
+  description: 'Read-only: the last boiler errors (code, text, approximate time) from the error sensor history.',
 });
 
 console.info(`%c ${CARD_TAG} ${CARD_VERSION} `, 'background:#ff7043;color:#fff;border-radius:3px');

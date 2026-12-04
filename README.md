@@ -4,6 +4,8 @@ Two Home Assistant cards for a gas boiler, in one file:
 
 - **Gas Boiler Card** (`custom:gas-boiler-card`): at a glance, what the boiler heats right now (space heating or the DHW tank), the key temperatures and today's time per mode.
 - **Gas Boiler Graph Card** (`custom:gas-boiler-graph-card`): the graph of the last hours, e.g. to the right of the main card.
+- **Gas Boiler Log Card** (`custom:gas-boiler-log-card`): the last modes and when each one started.
+- **Gas Boiler Error Log Card** (`custom:gas-boiler-error-log-card`): the last errors.
 
 Made for a Bosch Condens 5700i W read through [EMS-ESP](https://github.com/emsesp/EMS-ESP32), but every entity comes from the card YAML.
 
@@ -26,6 +28,12 @@ One JavaScript file, no build step, no dependencies. **Read-only:** the cards ne
 - ‹ › under the graph step back and forward in time: with 24 h by calendar days (02.12, 01.12, …), with shorter ranges by round periods (e.g. 12:00–18:00). Tap the date to return to the live view. Past periods are loaded from the recorder when you open them; how far back depends on the recorder's `purge_keep_days` (10 days by default).
 - Move the mouse or a finger over the graph: the values at that moment and the status in words (from the `status` sensor's history, e.g. «Програма оптимізації», «Код 283») are shown above it; without a cursor they show «Зараз». Tap a name to hide that line (it is greyed out and struck through), tap it again to show it, so any pair of lines can be compared.
 
+## What the log cards show
+
+- **Mode log:** the boiler's modes from the `status` sensor history (last 24 hours by default), newest first: start time, a colour mark (same colours as the graph band, from `service_code`), the status text and how long it lasted; the current one says «триває …». Steps shorter than a minute (burner start 283 / 284) are left out. Day headers: «Сьогодні», «Вчора», dates. «≤» on the first one: it started before the period shown.
+- **Error log:** each error from the history of the error text sensor (e.g. `sensor.gas_boiler_last_error` from gas-boiler-packages, last 10 days by default): approximate time («≈», from the `approx_time` attribute), code and text. The same error again shows as a new line (its `raw` attribute changes); a gateway restart does not repeat it.
+- Both lists fill the card and scroll; next to other cards in one row they take the row's height. Tap a line to open the sensor's history dialog.
+
 ## Install (HACS)
 
 1. HACS → ⋮ → Custom repositories → paste this repository URL, category **Dashboard** → Add.
@@ -38,7 +46,23 @@ HACS adds the dashboard resource automatically; it holds both cards. Updates com
 
 Edit dashboard → Add card → search "Gas Boiler Card", or add a Manual card with YAML. Full example with EMS-ESP entity IDs: [examples/bosch-ems-esp.yaml](examples/bosch-ems-esp.yaml).
 
-Graph card: search "Gas Boiler Graph Card", or a Manual card; example: [examples/bosch-ems-esp-graph.yaml](examples/bosch-ems-esp-graph.yaml). In a sections view both cards take half the width by default, so they sit side by side.
+Graph card: search "Gas Boiler Graph Card", or a Manual card; example: [examples/bosch-ems-esp-graph.yaml](examples/bosch-ems-esp-graph.yaml). In a sections view each card takes its whole section by default. To put them side by side with the same height, use one wider section (`column_span: 2`) and give both cards `grid_options: columns: 12` (half of it), e.g.:
+
+```yaml
+- type: grid
+  column_span: 2
+  cards:
+    - type: custom:gas-boiler-card
+      grid_options:
+        columns: 12
+      status: sensor.gas_boiler_status
+      # ...
+    - type: custom:gas-boiler-graph-card
+      grid_options:
+        columns: 12
+      flow: sensor.boiler_curflowtemp
+      # ...
+```
 
 ### Main card keys
 
@@ -74,6 +98,20 @@ Graph card: search "Gas Boiler Graph Card", or a Manual card; example: [examples
 | `link` | no | Same as in the main card: «Немає зв'язку з котлом» and faded graph |
 | `graph_hours` | no | Range shown first: `1`, `3`, `6`, `12` or `24` hours. Default `6` |
 | `title` | no | Card title; `''` hides it. Default «Графік котла» |
+
+### Log card keys
+
+| Card | Key | Required | Meaning |
+|---|---|---|---|
+| `gas-boiler-log-card` | `status` | yes | Status sensor (text) |
+| | `service_code` | no | Service code sensor: colour of each mode |
+| | `hours` | no | How far back, default `24` |
+| `gas-boiler-error-log-card` | `last_error_text` | yes | Error text sensor with attributes `code`, `approx_time`, `raw` |
+| | `days` | no | How far back, default `10` (recorder `purge_keep_days`) |
+| both | `max_items` | no | Lines at most, default `30` |
+| both | `title` | no | Default «Режими котла» / «Журнал помилок» |
+
+Example: [examples/bosch-ems-esp-logs.yaml](examples/bosch-ems-esp-logs.yaml).
 
 Codes used for the big line: 200 heating, 201 DHW tank, 203 standby, 204 pause (Bosch service codes). Any other code shows the status sensor's text.
 

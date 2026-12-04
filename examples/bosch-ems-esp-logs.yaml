@@ -1,0 +1,13 @@
+# Mode log and error log cards (same file as the main card).
+# Mode log: the last boiler modes from the status sensor history, newest first, with start time and duration.
+type: custom:gas-boiler-log-card
+status: sensor.gas_boiler_status
+service_code: sensor.boiler_servicecodenumber   # optional: colour of each mode, as in the graph band
+hours: 24                                        # how far back
+max_items: 30
+---
+# Error log: the last errors from the history of the error text sensor (gas-boiler-packages).
+type: custom:gas-boiler-error-log-card
+last_error_text: sensor.gas_boiler_last_error
+days: 10                                         # recorder keeps 10 days by default
+max_items: 30

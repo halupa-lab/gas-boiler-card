@@ -165,11 +165,27 @@
     }
     return out;
   };
+  // Error sensor history with attributes, as the error log card asks for it: the same error twice
+  // (same text, new raw), a gateway restart (unavailable) that must not repeat the last error.
+  const genErrors = (msg) => {
+    const t1 = Date.parse(msg.end_time);
+    const day = 86400;
+    const e = (ago, s, code, approxAgo, raw) => ({ s, a: { code, approx_time: new Date(t1 - approxAgo * 1000).toISOString(), raw }, lu: (t1 / 1000) - ago });
+    return { [msg.entity_ids[0]]: [
+      e(6 * day, 'Занизька напруга мережі', 2972, 6 * day + 300, '--(2972) @uptime 100 - 100 min'),
+      e(4 * day, 'Зависока температура подачі', 2965, 4 * day + 1200, '--(2965) @uptime 3000 - 3000 min'),
+      { s: 'unavailable', lu: (t1 / 1000) - 3 * day },
+      e(3 * day - 60, 'Зависока температура подачі', 2965, 4 * day + 1200, '--(2965) @uptime 3000 - 3000 min'),
+      e(1 * day, 'Зависока температура подачі', 2965, 1 * day + 600, '--(2965) @uptime 7000 - 7000 min'),
+      e(3600, 'Занизька напруга мережі', 2972, 4000, '--(2972) @uptime 8400 - 8400 min'),
+    ] };
+  };
   let historyMode = 'ok';
   const callWS = (msg) => {
     console.info('callWS', msg.type, msg.entity_ids.length, 'entities');
     if (historyMode === 'fail') return Promise.reject({ code: 'unknown_command', message: 'stub' });
-    return new Promise((r) => setTimeout(() => r(genHistory(msg)), historyMode === 'slow' ? 3000 : 200));
+    const gen = msg.no_attributes === false ? genErrors : genHistory;
+    return new Promise((r) => setTimeout(() => r(gen(msg)), historyMode === 'slow' ? 3000 : 200));
   };
 
   const hassFor = (s0) => {
@@ -199,7 +215,13 @@
   const label = document.createElement('small');
   let cards = [];
   let width = 450;
-  const configs = () => [CONFIG, { ...CONFIG, type: 'custom:gas-boiler-graph-card' }];
+  // All four cards of the file, like a dashboard row.
+  const configs = () => [
+    { ...CONFIG, type: 'custom:gas-boiler-card' },
+    { ...CONFIG, type: 'custom:gas-boiler-graph-card' },
+    { type: 'custom:gas-boiler-log-card', status: CONFIG.status, service_code: CONFIG.service_code },
+    { type: 'custom:gas-boiler-error-log-card', last_error_text: CONFIG.last_error_text },
+  ];
   const build = () => {
     cardsEl.replaceChildren();
     cards = configs().map((cfg, i) => {
@@ -207,7 +229,7 @@
       col.style.cssText = `width:${width}px;display:flex;flex-direction:column`;
       if (i === 0) col.append(label);
       else col.append(Object.assign(document.createElement('small'), { textContent: '\u00a0' })); // same top as the first column
-      const card = document.createElement(i === 0 ? 'gas-boiler-card' : 'gas-boiler-graph-card');
+      const card = document.createElement(cfg.type.replace('custom:', ''));
       card.setConfig(cfg);
       card.style.flex = '1';
       col.append(card);
