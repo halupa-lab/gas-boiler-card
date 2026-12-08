@@ -8,6 +8,7 @@ flame: binary_sensor.boiler_burngas
 burner_power: sensor.boiler_curburnpow
 pump_modulation: sensor.boiler_heatingpumpmod
 pc0_flow: sensor.boiler_pc0flow
+heating_active: binary_sensor.boiler_heatingactive
 flow: sensor.boiler_curflowtemp
 flow_setpoint: number.boiler_selflowtemp
 heating_setpoint: number.boiler_heatingtemp
@@ -15,6 +16,7 @@ heatblock: sensor.boiler_heatblock
 pressure: sensor.boiler_syspress
 dhw_temp: sensor.boiler_dhw_curtemp
 dhw_setpoint: sensor.boiler_dhw_settemp
+dhw_charging: binary_sensor.boiler_dhw_charging
 dhw_3wayvalve: binary_sensor.boiler_dhw_3wayvalve
 heating_time_today: sensor.gas_boiler_heating_time_today
 dhw_time_today: sensor.gas_boiler_dhw_time_today

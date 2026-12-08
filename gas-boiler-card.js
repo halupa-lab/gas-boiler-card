@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.1';
+const CARD_VERSION = '0.7.2';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -47,6 +47,9 @@ const bandOf = (code) => BAND.find((b) => b.code === code) || BAND[BAND.length -
 // Range buttons, hours back from now. History is always loaded for the longest one.
 const RANGES = [1, 3, 6, 12, 24];
 const HISTORY_HOURS = 24;
+const MODE_SHORT_MAX = 14; // longer status texts get the smaller two-line style («Очікування» = 10)
+const DAY_BACK_MAX = 9; // «Сьогодні» ‹ ›: today + 9 days back = the recorder's default 10 days
+const DAY_KEYS = ['heating_time_today', 'dhw_time_today', 'pause_time_today', 'dhw_count_today', 'pause_count_today'];
 const HISTORY_REFETCH_MS = 30 * 60 * 1000; // full reload: trims the window and fixes missed updates
 const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a second in a busy house
 
@@ -167,8 +170,16 @@ const STYLES = `
     background: color-mix(in srgb, var(--c) 18%, transparent); color: var(--c); --mdc-icon-size: 30px;
   }
   .mode-text { flex: 1; min-width: 0; }
+  /* One line each: a long or missing status text never changes the card height
+     (a long text ends with «…»; the full text is in the status sensor's dialog and the log card). */
+  .mode-main, .mode-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mode-main { font-size: 1.5rem; font-weight: 700; line-height: 1.2; color: var(--c); }
-  .mode-sub { font-size: 0.85rem; overflow-wrap: anywhere; }
+  .mode-sub { font-size: 0.85rem; line-height: 1.3; }
+  /* A long status text (other codes, e.g. «Захист насоса від блокування»): smaller, up to two lines.
+     Two lines of it are lower than the 48 px icon, so the row height does not change. */
+  .mode-main.long { font-size: 1.1rem; line-height: 1.2; white-space: normal;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  /* No sub-line: the big line sits centred next to the icon (the 48 px icon keeps the row height). */
   .mode-sub:empty { display: none; }
   .flame { flex: none; display: flex; flex-direction: column; align-items: center; padding: 4px 6px; --mdc-icon-size: 28px; }
   .flame ha-icon { color: var(--disabled-text-color, #888); }
@@ -185,8 +196,10 @@ const STYLES = `
   .block-head { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; color: var(--c); --mdc-icon-size: 18px; }
   .big { font-size: 1.8rem; font-weight: 700; line-height: 1.2; margin: 4px 0 2px; padding: 0 2px; display: inline-block; }
   .big.idle { color: var(--secondary-text-color); }
-  .line { font-size: 0.85rem; padding: 1px 2px; display: inline-block; }
-  .line:empty { display: none; }
+  /* Fixed lines (reserved even when empty), so the blocks keep their height in every mode. */
+  .line { font-size: 0.85rem; line-height: 1.3; min-height: calc(1.3em + 2px); padding: 1px 2px; display: inline-block;
+    max-width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .line[hidden] { display: none; }
   .lines { display: flex; flex-direction: column; align-items: flex-start; }
 
   /* Two equal columns, label left and value right (value wraps under the label ≤440 px only if it does not fit); one column ≤300 px. */
@@ -206,7 +219,10 @@ const STYLES = `
   }
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
-  .today-title { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; --mdc-icon-size: 18px; }
+  /* ‹ day › like the graph card: today live, past days from the recorder. */
+  .today-nav { margin-bottom: 6px; }
+  .today-nav .nav-label { font-size: 0.85rem; }
+  .today.loading .today-grid { opacity: 0.4; }
   .today-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   @container (max-width: 280px) { .today-grid { grid-template-columns: 1fr; } }
   .stat { --c: var(--secondary-text-color); min-width: 0; padding: 8px 10px; border-radius: 8px;
@@ -216,7 +232,11 @@ const STYLES = `
   .stat.pause { --c: #f5b400; }
   .stat .k { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--secondary-text-color); }
   .stat .k::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
-  .stat .v { font-weight: 700; font-size: 1.05rem; margin-top: 2px; }
+  .stat .v { font-weight: 700; font-size: 1.05rem; margin-top: 2px; white-space: nowrap; }
+  /* «15 год 29 хв» stays on one line in a narrow tile, so a long day does not change the card height. */
+  @container (max-width: 440px) { .stat { padding: 8px; } .stat .v { font-size: 0.9rem; } }
+  @container (max-width: 360px) { .stat .v { font-size: 0.8rem; } }
+  @container (max-width: 320px) { .stat { padding: 8px 6px; } .stat .v { font-size: 0.75rem; } }
   .stat .n { font-size: 0.75rem; }
   .stat .n:empty { display: none; }
 
@@ -291,6 +311,8 @@ class GasBoilerCard extends HTMLElement {
     this._graphError = false;
     this._loading = false;
     this._gen = (this._gen || 0) + 1;
+    this._dayOff = 0;  // main card: 0 = today, 1 = yesterday, …
+    this._days = {};   // past days: { [midnight ms]: { loading, error, vals: { key: number } } }
     const h = Number(this._config.graph_hours);
     this._hours = RANGES.includes(h) ? h : RANGES.find((r) => r >= h) || HISTORY_HOURS;
     this._off = new Set(); // keys of lines hidden by a tap on their name
@@ -430,7 +452,8 @@ class GasBoilerCard extends HTMLElement {
               <div class="block-head"><ha-icon icon="mdi:radiator"></ha-icon>Опалення</div>
               <div class="big num" id="flow" data-key="flow">${NA}</div>
               <div class="lines">
-                <span class="line muted num" id="flow-set" data-key="flow_setpoint">задано ${NA}</span>
+                <span class="line muted num" id="flow-set" data-key="${this._config.heating_setpoint ? 'heating_setpoint' : 'flow_setpoint'}">задано ${NA}</span>
+                ${this._config.heating_setpoint ? '<span class="line muted num" id="flow-now" data-key="flow_setpoint"></span>' : ''}
               </div>
             </div>
             <div class="block dhw" id="blk-dhw">
@@ -449,8 +472,12 @@ class GasBoilerCard extends HTMLElement {
             <div class="chip" data-key="pc0_flow" data-optional><ha-icon icon="mdi:waves-arrow-right"></ha-icon><span class="lbl">Потік PC0</span><b class="num" id="pc0">${NA}</b></div>
           </div>
 
-          <div class="today">
-            <div class="today-title muted"><ha-icon icon="mdi:calendar-today"></ha-icon>Сьогодні</div>
+          <div class="today" id="today">
+            <div class="nav today-nav">
+              <button id="d-prev" aria-label="Попередній день"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+              <button id="d-label" class="nav-label">Сьогодні</button>
+              <button id="d-next" aria-label="Наступний день" disabled><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+            </div>
             <div class="today-grid">
               <div class="stat heat" data-key="heating_time_today"><div class="k">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
               <div class="stat dhw" data-key="dhw_time_today"><div class="k">ГВП</div><div class="v num" id="t-dhw">${NA}</div><div class="n muted num" id="n-dhw" data-key="dhw_count_today"></div></div>
@@ -488,6 +515,11 @@ class GasBoilerCard extends HTMLElement {
       el.setAttribute('role', 'button');
     }
     this._buildGraph();
+    if (!this._graphOnly) {
+      this._el('d-prev').addEventListener('click', () => this._showDay(this._dayOff + 1));
+      this._el('d-next').addEventListener('click', () => this._showDay(this._dayOff - 1));
+      this._el('d-label').addEventListener('click', () => this._showDay(0)); // tap the date: back to today
+    }
     this._built = true;
   }
 
@@ -527,6 +559,7 @@ class GasBoilerCard extends HTMLElement {
     if (modeEl.className !== cls) modeEl.className = cls;
     this._setIcon('mode-icon', mode.icon);
     this._setText('mode-main', mode.text);
+    this._setClass('mode-main', 'long', String(mode.text).length > MODE_SHORT_MAX);
     // Second line only when it adds something: the full status text for other codes (e.g. why it
     // pauses; for 200 / 201 it only repeats the big line), and the 3-way valve when it does NOT match
     // the mode (the highlighted block already shows where the heat goes).
@@ -545,15 +578,32 @@ class GasBoilerCard extends HTMLElement {
     // While the boiler charges the DHW tank (3-way valve to the tank) its flow water and flow setpoint
     // (~80 °C) go to the tank, not to the heating: the heating block says so instead of showing them.
     // That temperature is still on the heat block chip. heating_setpoint is the user's heating setting.
-    const toDhw = code === 201 || (code == null && valve === true && flame === true);
-    const toHeat = code === 200 || (code == null && valve === false && flame === true);
-    const heatMax = this._config.heating_setpoint ? `макс. ${fmtUnit(this._num('heating_setpoint'), '°C')}` : '';
+    // Which block gets the heat now (frame, and «не гріє» on the heating block). First the boiler's own
+    // yes/no flags heating_active / dhw_charging: they switch on at ignition and dhw_charging stays on
+    // through a short pause while the tank is not charged yet (owner's export 2026-12-07/08). Without
+    // them (key not set, or unavailable): the status code 200 / 201, then the 3-way valve + flame.
+    const heatFlag = this._config.heating_active ? this._bool('heating_active') : null;
+    const dhwFlag = this._config.dhw_charging ? this._bool('dhw_charging') : null;
+    const toDhw = dhwFlag != null ? dhwFlag : code === 201 || (code == null && valve === true && flame === true);
+    const toHeat = heatFlag != null ? heatFlag : code === 200 || (code == null && valve === false && flame === true);
     this._setText('flow', toDhw ? 'не гріє' : fmtUnit(this._num('flow'), '°C'));
     this._setClass('flow', 'idle', toDhw);
-    this._setText('flow-set', toDhw ? heatMax : `задано ${fmtUnit(this._num('flow_setpoint'), '°C')}${heatMax ? ` · ${heatMax}` : ''}`);
+    // «задано» = the temperature the owner set on the boiler (heating_setpoint, «Система опал.»).
+    // The boiler's own target of the moment (flow_setpoint) is on a second line only while heating and
+    // only when it differs (e.g. lower on a mild day); during DHW it is the tank charging temperature,
+    // and 0 means «no demand», so it is not shown then. Without heating_setpoint: one line, as before.
+    const flowSet = this._num('flow_setpoint');
+    const curSet = !toDhw && flowSet != null && flowSet > 0 ? flowSet : null;
+    if (this._config.heating_setpoint) {
+      const mine = this._num('heating_setpoint');
+      this._setText('flow-set', `задано ${fmtUnit(mine, '°C')}`);
+      const differs = curSet != null && (mine == null || Math.abs(curSet - mine) >= 0.5);
+      this._setText('flow-now', differs ? `зараз гріє до ${fmtUnit(curSet, '°C')}` : '');
+    } else {
+      this._setText('flow-set', curSet == null ? '' : `задано ${fmtUnit(curSet, '°C')}`);
+    }
     this._setText('dhw', fmtUnit(this._num('dhw_temp'), '°C'));
     this._setText('dhw-set', `задано ${fmtUnit(this._num('dhw_setpoint'), '°C')}`);
-    // Highlight the block that gets the heat now: by code first, the valve as a fallback.
     this._setClass('blk-dhw', 'active', toDhw);
     this._setClass('blk-heat', 'active', toHeat);
 
@@ -567,17 +617,91 @@ class GasBoilerCard extends HTMLElement {
     const pc0Unit = pc0St && pc0St.attributes.unit_of_measurement;
     this._setText('pc0', pc0 == null ? NA : pc0Unit ? `${fmtNum(pc0, 0)} ${UNIT_UK[pc0Unit] || pc0Unit}` : fmtNum(pc0, 0));
 
-    // ----- today -----
-    this._setText('t-heat', fmtHours(this._num('heating_time_today')));
-    this._setText('t-dhw', fmtHours(this._num('dhw_time_today')));
-    this._setText('t-pause', fmtHours(this._num('pause_time_today')));
+    this._updateDay();
+  }
+
+  // ----- today / a past day -----
+  // Today: the live states. A past day: the last value each *_today sensor had that day (they count
+  // from midnight, e.g. history_stats), read once from the recorder and kept.
+  _dayVal(key) {
+    if (!this._dayOff) return this._num(key);
+    const d = this._days[this._dayStart(this._dayOff)];
+    return d && d.vals ? (d.vals[key] ?? null) : null;
+  }
+
+  _dayStart(off) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - off);
+    return d.getTime();
+  }
+
+  _updateDay() {
+    const start = this._dayStart(this._dayOff);
+    const d = this._dayOff ? this._days[start] : null;
+    this._setText('d-label', this._dayOff ? dayLabel(start) : 'Сьогодні');
+    this._el('d-next').disabled = !this._dayOff;
+    this._el('d-prev').disabled = this._dayOff >= DAY_BACK_MAX || !this._hass || !this._hass.callWS;
+    this._setClass('today', 'loading', !!this._dayOff && (!d || d.loading));
+    const fmtH = (key) => (this._dayOff && d && d.error ? NA : fmtHours(this._dayVal(key)));
+    this._setText('t-heat', fmtH('heating_time_today'));
+    this._setText('t-dhw', fmtH('dhw_time_today'));
+    this._setText('t-pause', fmtH('pause_time_today'));
     const count = (key) => {
       if (!this._config[key]) return '';
-      const n = this._num(key);
+      const n = this._dayVal(key);
       return `разів: ${n == null ? NA : Math.round(n)}`;
     };
     this._setText('n-dhw', count('dhw_count_today'));
     this._setText('n-pause', count('pause_count_today'));
+  }
+
+  _showDay(off) {
+    this._dayOff = Math.max(0, Math.min(DAY_BACK_MAX, off));
+    this._updateDay();
+    if (this._dayOff) this._loadDay(this._dayOff);
+  }
+
+  // One recorder request per past day, kept: a past day does not change. A failed day is tried again
+  // on the next visit.
+  async _loadDay(off) {
+    const start = this._dayStart(off);
+    const have = this._days[start];
+    if ((have && (have.loading || have.vals)) || !this._hass || !this._hass.callWS) return;
+    const keys = DAY_KEYS.filter((k) => this._config[k]);
+    const entry = (this._days[start] = { loading: true });
+    const gen = this._gen;
+    const endD = new Date(start);
+    endD.setDate(endD.getDate() + 1);
+    const end = endD.getTime();
+    try {
+      const res = await this._hass.callWS({
+        type: 'history/history_during_period',
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        entity_ids: [...new Set(keys.map((k) => this._config[k]))],
+        include_start_time_state: true, // a sensor that did not change all day still has its value
+        significant_changes_only: false,
+        minimal_response: true,
+        no_attributes: true,
+      });
+      const vals = {};
+      for (const k of keys) {
+        let v = null;
+        for (const x of res[this._config[k]] || []) {
+          const t = (x.lc || x.lu) * 1000;
+          const n = parseNum(x.s);
+          if (t < end && n != null) v = n; // the last value of the day = the day's total
+        }
+        vals[k] = v;
+      }
+      entry.vals = vals;
+    } catch (err) {
+      console.warn(`${CARD_TAG}: day history`, err);
+      entry.error = true;
+    }
+    entry.loading = false;
+    if (gen === this._gen && this._built) this._updateDay();
   }
 
   // ---------- graph ----------
