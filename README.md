@@ -12,10 +12,10 @@ One JavaScript file, no build step, no dependencies. **Read-only:** the cards ne
 
 ## What the main card shows
 
-- Big line: «Опалення» / «Бойлер ГВП» / «Пауза» / «Очікування», or the status text for other codes; below it the full status text and the 3-way valve position.
+- Big line: «Опалення» / «Бойлер ГВП» / «Пауза» / «Очікування», or the status text for other codes; below it the full status text when it says more (e.g. why it pauses), and the 3-way valve only when it does not match the mode. Nothing else repeats what the highlighted block already shows; the keys `heating_active` and `dhw_charging` from older versions are ignored.
 - Flame icon (on / off) and burner power, %.
-- Two blocks side by side (stacked when the card is narrow, e.g. on a phone): heating flow °C vs setpoint, DHW tank °C vs setpoint. The block that gets the heat now is highlighted. While the boiler heats the DHW tank, its flow setpoint is the tank charging temperature (often ~80 °C), not a heating target, so the heating block says «зараз гріє бойлер» instead. With `heating_setpoint` the heating block also shows your heating setting («макс. 50 °C»).
-- Heat block °C, system pressure, pump modulation %, PC0 flow (unit as Home Assistant reports it) in two columns (one on a narrow card). Errors are in the log card.
+- Two blocks side by side (stacked only on a very narrow card, below ~330 px): heating flow °C vs setpoint, DHW tank °C vs setpoint. The block that gets the heat now is highlighted. While the boiler heats the DHW tank, its hot water (often ~80 °C) and flow setpoint go to the tank, not to the radiators, so the heating block says «не гріє» instead (that temperature is still on the heat block line). With `heating_setpoint` the heating block also shows your heating setting («макс. 50 °C»).
+- Heat block °C, system pressure, pump modulation %, PC0 flow (unit as Home Assistant reports it) in two columns (on a narrow card the value moves to a second line only if it does not fit; one column below ~330 px). Errors are in the log card.
 - «Немає зв'язку з котлом» when the link sensor is off or unavailable; the values below are faded (they are the last ones received).
 - Today: time in heating (200), DHW (201) and pause (204), and the number of DHW and pause periods.
 - `unavailable` / `unknown` / missing values are shown as «—», never as 0.
@@ -73,7 +73,6 @@ Graph card: search "Gas Boiler Graph Card", or a Manual card; example: [examples
 | `link` | no | Binary sensor, `on` = gateway talks to the boiler |
 | `flame` | no | Binary sensor, `on` = flame |
 | `burner_power` | no | Burner power, % |
-| `heating_active` | no | Binary sensor, heating active |
 | `flow` / `flow_setpoint` | no | Flow temperature and its setpoint, °C (a `number` entity is fine, it is only read) |
 | `heating_setpoint` | no | Heating flow temperature setting, °C (EMS-ESP `number.boiler_heatingtemp`, the «Система опал.» value on the boiler); only read |
 | `heatblock` | no | Heat block temperature, °C |
@@ -81,7 +80,6 @@ Graph card: search "Gas Boiler Graph Card", or a Manual card; example: [examples
 | `pc0_flow` | no | Flow rate sensor (EMS-ESP `pc0flow`); shown with the unit from Home Assistant |
 | `pressure` | no | System pressure, bar |
 | `dhw_temp` / `dhw_setpoint` | no | DHW tank temperature and setpoint, °C |
-| `dhw_charging` | no | Binary sensor, tank is being charged |
 | `dhw_3wayvalve` | no | Binary sensor, `on` = 3-way valve on DHW |
 | `heating_time_today` / `dhw_time_today` / `pause_time_today` | no | Hours today (e.g. `history_stats`) |
 | `dhw_count_today` / `pause_count_today` | no | Number of periods today |

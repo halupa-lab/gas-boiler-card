@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.0';
+const CARD_VERSION = '0.7.1';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -176,25 +176,34 @@ const STYLES = `
   .flame .pct { font-weight: 700; font-size: 1rem; }
 
   .blocks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
-  @container (max-width: 360px) { .blocks { grid-template-columns: 1fr; } }
+  /* Side by side down to a ~330 px wide card (e.g. a phone or a narrow column); stacked below. */
+  @container (max-width: 300px) { .blocks { grid-template-columns: 1fr; } }
   .block { border: 1px solid var(--divider-color, #ddd); border-radius: 12px; padding: 10px 12px; }
   .block.active { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
   .block.heat { --c: #ff7043; }
   .block.dhw { --c: #4aa8ff; }
   .block-head { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; color: var(--c); --mdc-icon-size: 18px; }
   .big { font-size: 1.8rem; font-weight: 700; line-height: 1.2; margin: 4px 0 2px; padding: 0 2px; display: inline-block; }
+  .big.idle { color: var(--secondary-text-color); }
   .line { font-size: 0.85rem; padding: 1px 2px; display: inline-block; }
+  .line:empty { display: none; }
   .lines { display: flex; flex-direction: column; align-items: flex-start; }
 
-  /* Two equal columns, label left and value right; one column on a narrow card (same breakpoint
-     as the heating / DHW blocks). */
+  /* Two equal columns, label left and value right (value wraps under the label ≤440 px only if it does not fit); one column ≤300 px. */
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
-  @container (max-width: 360px) { .chips { grid-template-columns: 1fr; } }
+  @container (max-width: 300px) { .chips { grid-template-columns: 1fr; } }
   .chip { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; min-width: 0;
     background: var(--secondary-background-color, rgba(127, 127, 127, 0.12)); font-size: 0.85rem; --mdc-icon-size: 16px; }
   .chip .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip b { font-weight: 600; white-space: nowrap; }
   .chip[hidden] { display: none; }
+  /* Narrow card: the value stays on the right while it fits; only when label + value do not fit
+     (e.g. Теплообмінник in a ~170 px chip) it wraps to a second line, still on the right. */
+  @container (max-width: 440px) {
+    .chip { flex-wrap: wrap; row-gap: 0; }
+    .chip .lbl { flex: 1 0 auto; max-width: calc(100% - 22px); }
+    .chip b { margin-left: auto; }
+  }
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
   .today-title { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; --mdc-icon-size: 18px; }
@@ -422,7 +431,6 @@ class GasBoilerCard extends HTMLElement {
               <div class="big num" id="flow" data-key="flow">${NA}</div>
               <div class="lines">
                 <span class="line muted num" id="flow-set" data-key="flow_setpoint">задано ${NA}</span>
-                <span class="line muted" id="heat-active" data-key="heating_active">активне: ${NA}</span>
               </div>
             </div>
             <div class="block dhw" id="blk-dhw">
@@ -430,7 +438,6 @@ class GasBoilerCard extends HTMLElement {
               <div class="big num" id="dhw" data-key="dhw_temp">${NA}</div>
               <div class="lines">
                 <span class="line muted num" id="dhw-set" data-key="dhw_setpoint">задано ${NA}</span>
-                <span class="line muted" id="dhw-charging" data-key="dhw_charging">нагрів: ${NA}</span>
               </div>
             </div>
           </div>
@@ -520,12 +527,13 @@ class GasBoilerCard extends HTMLElement {
     if (modeEl.className !== cls) modeEl.className = cls;
     this._setIcon('mode-icon', mode.icon);
     this._setText('mode-main', mode.text);
-    // Second line: the full status text (e.g. why it pauses) when it says more than the short name,
-    // and the 3-way valve position, which shows where the hot water really goes.
+    // Second line only when it adds something: the full status text for other codes (e.g. why it
+    // pauses; for 200 / 201 it only repeats the big line), and the 3-way valve when it does NOT match
+    // the mode (the highlighted block already shows where the heat goes).
     const sub = [];
-    if (statusText && statusText !== mode.text) sub.push(statusText);
+    if (statusText && statusText !== mode.text && code !== 200 && code !== 201) sub.push(statusText);
     if (code != null && !MODES[code] && !statusText) sub.push(`код ${code}`);
-    if (valve != null) sub.push(valve ? 'клапан на бойлер' : 'клапан на опалення');
+    if ((code === 200 && valve === true) || (code === 201 && valve === false)) sub.push(valve ? 'клапан на бойлер' : 'клапан на опалення');
     this._setText('mode-sub', sub.join(' · '));
 
     this._setClass('flame', 'on', flame === true);
@@ -534,19 +542,17 @@ class GasBoilerCard extends HTMLElement {
     this._setText('burner', pow == null ? NA : `${Math.round(pow)}%`);
 
     // ----- blocks -----
-    this._setText('flow', fmtUnit(this._num('flow'), '°C'));
-    // While the boiler charges the DHW tank its flow setpoint is the tank charging temperature (~80 °C),
-    // not a heating target, so it is not shown as one. heating_setpoint is the user's heating setting.
+    // While the boiler charges the DHW tank (3-way valve to the tank) its flow water and flow setpoint
+    // (~80 °C) go to the tank, not to the heating: the heating block says so instead of showing them.
+    // That temperature is still on the heat block chip. heating_setpoint is the user's heating setting.
     const toDhw = code === 201 || (code == null && valve === true && flame === true);
     const toHeat = code === 200 || (code == null && valve === false && flame === true);
-    const heatMax = this._config.heating_setpoint ? ` · макс. ${fmtUnit(this._num('heating_setpoint'), '°C')}` : '';
-    this._setText('flow-set', toDhw ? `зараз гріє бойлер${heatMax}` : `задано ${fmtUnit(this._num('flow_setpoint'), '°C')}${heatMax}`);
-    const ha = this._bool('heating_active');
-    this._setText('heat-active', `активне: ${ha == null ? NA : ha ? 'так' : 'ні'}`);
+    const heatMax = this._config.heating_setpoint ? `макс. ${fmtUnit(this._num('heating_setpoint'), '°C')}` : '';
+    this._setText('flow', toDhw ? 'не гріє' : fmtUnit(this._num('flow'), '°C'));
+    this._setClass('flow', 'idle', toDhw);
+    this._setText('flow-set', toDhw ? heatMax : `задано ${fmtUnit(this._num('flow_setpoint'), '°C')}${heatMax ? ` · ${heatMax}` : ''}`);
     this._setText('dhw', fmtUnit(this._num('dhw_temp'), '°C'));
     this._setText('dhw-set', `задано ${fmtUnit(this._num('dhw_setpoint'), '°C')}`);
-    const ch = this._bool('dhw_charging');
-    this._setText('dhw-charging', `нагрів: ${ch == null ? NA : ch ? 'так' : 'ні'}`);
     // Highlight the block that gets the heat now: by code first, the valve as a fallback.
     this._setClass('blk-dhw', 'active', toDhw);
     this._setClass('blk-heat', 'active', toHeat);

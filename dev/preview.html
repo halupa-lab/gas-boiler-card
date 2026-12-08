@@ -87,7 +87,6 @@
     burner_power: 'sensor.boiler_curburnpow',
     pump_modulation: 'sensor.boiler_heatingpumpmod',
     pc0_flow: 'sensor.boiler_pc0flow',
-    heating_active: 'binary_sensor.boiler_heatingactive',
     flow: 'sensor.boiler_curflowtemp',
     flow_setpoint: 'number.boiler_selflowtemp',
     heating_setpoint: 'number.boiler_heatingtemp',
@@ -95,7 +94,6 @@
     pressure: 'sensor.boiler_syspress',
     dhw_temp: 'sensor.boiler_dhw_curtemp',
     dhw_setpoint: 'sensor.boiler_dhw_settemp',
-    dhw_charging: 'binary_sensor.boiler_dhw_charging',
     dhw_3wayvalve: 'binary_sensor.boiler_dhw_3wayvalve',
     last_error_text: 'sensor.gas_boiler_last_error', // error log card only
     heating_time_today: 'sensor.gas_boiler_heating_time_today',
@@ -194,9 +192,9 @@
     const states = {
       [c.status]: st(s.text || TEXTS[s.code] || `Код ${s.code}`, { code: s.all ? '-1' : String(s.code), service_code: '--' }),
       [c.service_code]: st(s.code),
-      [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.pump_modulation]: st(s.pump ?? 60), [c.pc0_flow]: st(s.pc0 ?? 540, { unit_of_measurement: 'l/h' }), [c.heating_active]: st(s.heat),
+      [c.link]: st(s.link), [c.flame]: st(s.flame), [c.burner_power]: st(s.power), [c.pump_modulation]: st(s.pump ?? 60), [c.pc0_flow]: st(s.pc0 ?? 540, { unit_of_measurement: 'l/h' }),
       [c.flow]: st(s.flow), [c.flow_setpoint]: st(s.flowSet), [c.heating_setpoint]: st(s.heatSet ?? 65), [c.heatblock]: st(s.heatblock), [c.pressure]: st(s.pressure),
-      [c.dhw_temp]: st(s.dhw), [c.dhw_setpoint]: st(s.dhwSet), [c.dhw_charging]: st(s.charging), [c.dhw_3wayvalve]: st(s.valve),
+      [c.dhw_temp]: st(s.dhw), [c.dhw_setpoint]: st(s.dhwSet), [c.dhw_3wayvalve]: st(s.valve),
       [c.heating_time_today]: st(s.tHeat), [c.dhw_time_today]: st(s.tDhw), [c.pause_time_today]: st(s.tPause),
       [c.dhw_count_today]: st(s.nDhw), [c.pause_count_today]: st(s.nPause),
       [c.last_error_text]: st('Занизька напруга мережі', { code: 2972, approx_time: '2026-11-29T14:20:00+02:00', raw: s.lastError }),
