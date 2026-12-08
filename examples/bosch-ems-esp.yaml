@@ -11,6 +11,7 @@ pc0_flow: sensor.boiler_pc0flow
 heating_active: binary_sensor.boiler_heatingactive
 flow: sensor.boiler_curflowtemp
 flow_setpoint: number.boiler_selflowtemp
+heating_setpoint: number.boiler_heatingtemp
 heatblock: sensor.boiler_heatblock
 pressure: sensor.boiler_syspress
 dhw_temp: sensor.boiler_dhw_curtemp

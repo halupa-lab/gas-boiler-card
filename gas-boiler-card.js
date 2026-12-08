@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.6.0';
+const CARD_VERSION = '0.7.0';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -535,7 +535,12 @@ class GasBoilerCard extends HTMLElement {
 
     // ----- blocks -----
     this._setText('flow', fmtUnit(this._num('flow'), '°C'));
-    this._setText('flow-set', `задано ${fmtUnit(this._num('flow_setpoint'), '°C')}`);
+    // While the boiler charges the DHW tank its flow setpoint is the tank charging temperature (~80 °C),
+    // not a heating target, so it is not shown as one. heating_setpoint is the user's heating setting.
+    const toDhw = code === 201 || (code == null && valve === true && flame === true);
+    const toHeat = code === 200 || (code == null && valve === false && flame === true);
+    const heatMax = this._config.heating_setpoint ? ` · макс. ${fmtUnit(this._num('heating_setpoint'), '°C')}` : '';
+    this._setText('flow-set', toDhw ? `зараз гріє бойлер${heatMax}` : `задано ${fmtUnit(this._num('flow_setpoint'), '°C')}${heatMax}`);
     const ha = this._bool('heating_active');
     this._setText('heat-active', `активне: ${ha == null ? NA : ha ? 'так' : 'ні'}`);
     this._setText('dhw', fmtUnit(this._num('dhw_temp'), '°C'));
@@ -543,8 +548,6 @@ class GasBoilerCard extends HTMLElement {
     const ch = this._bool('dhw_charging');
     this._setText('dhw-charging', `нагрів: ${ch == null ? NA : ch ? 'так' : 'ні'}`);
     // Highlight the block that gets the heat now: by code first, the valve as a fallback.
-    const toDhw = code === 201 || (code == null && valve === true && flame === true);
-    const toHeat = code === 200 || (code == null && valve === false && flame === true);
     this._setClass('blk-dhw', 'active', toDhw);
     this._setClass('blk-heat', 'active', toHeat);
 
