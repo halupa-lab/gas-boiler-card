@@ -208,7 +208,8 @@
       const rows = [];
       const d = new Date(Math.max(Date.parse(msg.start_time), from));
       d.setHours(0, 0, 0, 0);
-      for (; d.getTime() < t1; d.setDate(d.getDate() + 1)) {
+      // <= like HA: the day that starts at end_time comes back too.
+      for (; d.getTime() <= t1; d.setDate(d.getDate() + 1)) {
         const k = 0.8 + 0.4 * (((d.getDate() * 7) % 10) / 10);
         if (key in GAS_PER_DAY) rows.push({ start: d.getTime(), change: GAS_PER_DAY[key] * k * Math.min(1, (t1 - d.getTime()) / 86400000) });
         else if (key in PER_DAY) rows.push({ start: d.getTime(), state: +(PER_DAY[key] * k).toFixed(2) });

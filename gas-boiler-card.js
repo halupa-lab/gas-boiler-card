@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.8.2';
+const CARD_VERSION = '0.8.3';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -919,7 +919,9 @@ class GasBoilerCard extends HTMLElement {
       });
       const vals = {};
       for (const k of keys) {
-        const rows = (res && res[this._config[k]]) || [];
+        // Only the days of this period: HA also returns the day that starts at end_time
+        // (asked for 08.12, it gave 08.12 and 09.12).
+        const rows = ((res && res[this._config[k]]) || []).filter((r) => ms(r.start) >= start && ms(r.start) < end);
         if (GAS_KEYS.includes(k)) {
           const ch = rows.filter((r) => Number.isFinite(r.change));
           vals[k] = ch.length ? Math.max(0, ch.reduce((sum, r) => sum + r.change, 0)) : null;
