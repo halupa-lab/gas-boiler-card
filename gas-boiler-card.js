@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.6';
+const CARD_VERSION = '0.7.7';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -57,6 +57,33 @@ const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a sec
 // so text and lines keep their size on a phone instead of shrinking with the card.
 // Below the plot: the status band, then the time labels.
 const CH = { h: 220, l: 30, r: 34, t: 8, b: 38 };
+
+// Large view only: under the cursor a dot on each visible line where it is drawn and the value beside it
+// (as the TECH graph cards). marks: [{ sm, raw, y: value -> px, col, fmt? }]. Labels keep at least 17 px
+// apart and sit left of the cursor on the right half.
+function marksSvg(marks, sel, x, w, bottom, big) {
+  const pts = [];
+  for (const m of marks) {
+    const s = valueAt(m.sm, sel);
+    const raw = valueAt(m.raw, sel);
+    if (s == null || raw == null) continue;
+    pts.push({ y: m.y(s), col: m.col, txt: m.fmt ? m.fmt(raw) : `${fmtNum(raw)}°` });
+  }
+  const left = x > w / 2;
+  const gap = big ? 17 : 14;
+  const order = pts.sort((a, b) => a.y - b.y);
+  let prev = -Infinity;
+  for (const p of order) {
+    p.ty = Math.max(p.y + 4, prev + gap);
+    prev = p.ty;
+  }
+  const over = prev - bottom;
+  if (over > 0) for (const p of order) p.ty -= over;
+  return order
+    .map((p) => `<circle cx="${x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${p.col}"/>` +
+      `<text x="${(left ? x - 8 : x + 8).toFixed(1)}" y="${p.ty.toFixed(1)}" text-anchor="${left ? 'end' : 'start'}" fill="${p.col}">${p.txt}</text>`)
+    .join('');
+}
 
 // Chart height: the base one on the dashboard, most of the window in the large view (extra = the rest of
 // the card, measured after each draw, so the large view fills the window exactly). Same as the TECH cards.
@@ -218,6 +245,8 @@ const STYLES = `
   .bigview .top, .bigview .pinfo, .bigview .pband, .bigview .graph-bottom { max-width: 600px; margin-left: auto; margin-right: auto; zoom: 1.2; }
   /* Larger text in the large view (owner: «шрифт дуже малий»); zoom scales the box too, so the column shows 720 px. */
   .bigview svg.chart text { font-size: 13px; }
+  .bigview svg.chart .mk text { font-size: 15px; font-weight: 600; paint-order: stroke; stroke: var(--card-background-color, #1c1c1c); stroke-width: 3px; stroke-linejoin: round; }
+  .bigview svg.chart .mk circle { stroke: var(--card-background-color, #1c1c1c); stroke-width: 1.5; }
   .bigview .expand { position: absolute; top: 12px; right: 12px; margin: 0; }
   .expand:hover { color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127,127,127,0.15)); }
   [data-entity] { cursor: pointer; border-radius: 8px; }
@@ -1076,12 +1105,16 @@ class GasBoilerCard extends HTMLElement {
       svg += `<text x="${x.toFixed(1)}" y="${GH - 6}" text-anchor="middle">${hhmm(d)}</text>`;
     }
 
+    const marks = [];
     for (const s of visible) {
       const yf = s.axis === 't' ? YT : YP;
       const width = s.axis === 'p' ? 1.2 : 1.8;
       const dash = s.dash ? ' stroke-dasharray="5 3"' : '';
       svg += `<path d="${linePath(data[s.key], X, yf, CH.l, W - CH.r, (s.gap || 0) * 60000)}" fill="none" stroke="${s.color}" stroke-width="${width}" stroke-linejoin="round"${dash}/>`;
+      // Lines are drawn from the data itself (no smoothing), so the dot and the value use the same points.
+      marks.push({ sm: data[s.key], raw: data[s.key], y: yf, col: s.color, fmt: s.unit === '%' ? (v) => `${Math.round(v)}%` : (v) => `${fmtNum(v)}°` });
     }
+    this._marksData = this._big ? { marks, bottom: CH.t + ph + 4 } : null;
 
     // Status band: one rect per run of the same code; unknown/unavailable stays as the grey track.
     if (g.band) {
@@ -1102,10 +1135,12 @@ class GasBoilerCard extends HTMLElement {
     svg += `<line class="cursor" id="cursor" x1="0" x2="0" y1="${CH.t}" y2="${CH.t + ph + (g.band ? 6 + BAND_H : 0)}" visibility="hidden"/>`;
     // The cursor's time on the time axis, over the tick labels (as on the TECH graph cards).
     const pillW = this._big ? 44 : 38;
+    svg += `<g class="mk" id="mk"></g>`;
     svg += `<g class="curtime" id="curtime" visibility="hidden"><rect y="${GH - 18}" width="${pillW}" height="16" rx="4"/><text y="${GH - 6}" text-anchor="middle"></text></g>`;
     const chart = this._el('chart');
     chart.setAttribute('viewBox', `0 0 ${W} ${GH}`);
     chart.innerHTML = svg;
+    this._mkHtml = null; // the marks group is new and empty
     this._showPoint();
   }
 
@@ -1150,6 +1185,16 @@ class GasBoilerCard extends HTMLElement {
       }
     }
     this._setText('ptime', sel != null ? hhmm(new Date(sel)) : src.live ? 'Зараз' : this._endTxt());
+    // Values at the cursor on the lines: large view only (on the small card they would only clutter).
+    const mk = this._el('mk');
+    if (mk) {
+      const md = this._marksData;
+      const html = sel == null || !md ? '' : marksSvg(md.marks, sel, CH.l + ((sel - this._geo.t0) / (this._geo.t1 - this._geo.t0)) * this._geo.pw, this._geo.w, md.bottom, true);
+      if (html !== this._mkHtml) {
+        this._mkHtml = html;
+        mk.innerHTML = html;
+      }
+    }
     const fmt = (s, v) => {
       if (v == null) return NA;
       if (s.unit === '%') return `${Math.round(v)}%`;
