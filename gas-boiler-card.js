@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.8';
+const CARD_VERSION = '0.7.9';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -122,6 +122,8 @@ function openBig(card) {
     const base = this._bigBase || 200;
     let h = avail - (hr.height - cr.height);
     if (h < base) h = Math.max(140, avail - (cr.top - hr.top) - 40);
+    // A phone held upright: no taller than 0.8 of the width (owner: a chart stretched in height looks bad).
+    else h = Math.max(base, Math.min(h, cr.width * 0.8));
     h = Math.round(h);
     if (Math.abs(h - (this._bigH || 0)) > 3) {
       this._bigH = h;
@@ -129,6 +131,8 @@ function openBig(card) {
     }
   };
   const onResize = () => big._drawGraph();
+  // iOS can fire the window resize before the new height is known (rotation); watch the overlay itself too.
+  const ro = window.ResizeObserver ? new ResizeObserver(() => requestAnimationFrame(onResize)) : null;
   // After setConfig (it resets them): what the small card shows now.
   big._hours = card._hours;
   big._end = card._end;
@@ -143,6 +147,7 @@ function openBig(card) {
     ov.remove();
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('resize', onResize);
+    if (ro) ro.disconnect();
     card._bigCard = null;
     card._off = new Set(big._off);
     card._drawGraph();
@@ -155,6 +160,7 @@ function openBig(card) {
   window.addEventListener('resize', onResize);
   ov.appendChild(big);
   document.body.appendChild(ov);
+  if (ro) ro.observe(ov);
   card._bigCard = big;
   if (card._hass) big.hass = card._hass;
 }
