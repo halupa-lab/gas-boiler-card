@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.8.1';
+const CARD_VERSION = '0.8.2';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -49,9 +49,7 @@ const RANGES = [1, 3, 6, 12, 24];
 const HISTORY_HOURS = 24;
 const MODE_SHORT_MAX = 14; // longer status texts get the smaller two-line style («Очікування» = 10)
 // Main card ‹ period › with День / Міс. / Рік (as ev-charger-card). Today = the live states; any other
-// day, month or year = the change of each sensor over it in HA long-term statistics. The *_today sensors
-// are total_increasing (they reset at midnight, HA counts that as a new cycle), so the change over a month
-// is the month's total.
+// day, month or year comes from the daily rows of HA long-term statistics (see _loadRange).
 const PERIODS = { day: 'День', month: 'Міс.', year: 'Рік' };
 const MONTHS = ['Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень', 'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень'];
 const STAT_KEYS = ['heating_time_today', 'dhw_time_today', 'pause_time_today', 'heating_count_today', 'dhw_count_today', 'pause_count_today'];
@@ -350,21 +348,21 @@ const STYLES = `
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
   /* ‹ 📅 period › and День / Міс. / Рік in one row (as ev-charger-card), two rows on a narrow card. */
-  .pnav { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--divider-color, #ddd); }
+  .pnav { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 6px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--divider-color, #ddd); }
   .gas-grid { margin-top: 6px; }
   .gas-grid[hidden] { display: none; }
   .stat.gas { --c: var(--primary-text-color); }
-  .pnav .nav { flex: 1 1 auto; min-width: 0; width: auto; gap: 2px; }
-  .pnav .nav-label { min-width: 0; gap: 6px; font-size: 0.9rem; white-space: nowrap; overflow: hidden; --mdc-icon-size: 18px; }
+  /* Same sizes as deye-flow-card «Сонце і гроші»: always one row, the date gives way («…»). */
+  .pnav .nav { display: flex; align-items: center; gap: 0; min-width: 0; flex: 1 1 auto; width: auto; }
+  .pnav .nav button { padding: 4px 2px; gap: 4px; flex: none; --mdc-icon-size: 20px; }
+  .pnav .nav button:hover:not(:disabled) { background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); }
+  .pnav .nav button:disabled { opacity: 0.3; }
+  .pnav .nav .nav-label { flex: 1 1 auto; min-width: 0; justify-content: center; font-weight: 600; font-size: 0.9rem; white-space: nowrap; overflow: hidden; --mdc-icon-size: 17px; }
   .pnav .nav-label span { overflow: hidden; text-overflow: ellipsis; }
-  .seg { display: flex; gap: 4px; flex: none; }
-  .seg button { font: inherit; font-size: 0.8rem; padding: 5px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap;
-    border: 1px solid var(--divider-color, #ddd); background: none; color: var(--secondary-text-color); }
+  .seg { display: flex; gap: 3px; flex: none; }
+  .seg button { background: none; border: 1px solid var(--divider-color, #ddd); color: var(--secondary-text-color); font: inherit; font-size: 0.75rem;
+    border-radius: 7px; padding: 3px 7px; cursor: pointer; white-space: nowrap; }
   .seg button.on { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
-  @container (max-width: 380px) {
-    .pnav { flex-wrap: wrap; }
-    .pnav .seg { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); }
-  }
   .today.loading .today-grid { opacity: 0.4; }
   .today-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   @container (max-width: 280px) { .today-grid { grid-template-columns: 1fr; } }
@@ -374,6 +372,7 @@ const STYLES = `
   .stat.dhw { --c: #4aa8ff; }
   .stat.pause { --c: #f5b400; }
   .stat .k { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--secondary-text-color); }
+  .stat .k span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line: «Газ опал…» on a narrow card */
   .stat .k::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
   .stat .v { font-weight: 700; font-size: 1.05rem; margin-top: 2px; white-space: nowrap; }
   /* «15 год 29 хв» stays on one line in a narrow tile, so a long day does not change the card height. */
@@ -622,14 +621,14 @@ class GasBoilerCard extends HTMLElement {
 
           <div class="today" id="today">
             <div class="today-grid">
-              <div class="stat heat" data-key="heating_time_today"><div class="k" id="k-heat">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
-              <div class="stat dhw" data-key="dhw_time_today"><div class="k" id="k-dhw">ГВП</div><div class="v num" id="t-dhw">${NA}</div></div>
-              <div class="stat pause" data-key="pause_time_today"><div class="k" id="k-pause">Пауза</div><div class="v num" id="t-pause">${NA}</div></div>
+              <div class="stat heat" data-key="heating_time_today"><div class="k"><span id="k-heat">Опалення</span></div><div class="v num" id="t-heat">${NA}</div></div>
+              <div class="stat dhw" data-key="dhw_time_today"><div class="k"><span id="k-dhw">ГВП</span></div><div class="v num" id="t-dhw">${NA}</div></div>
+              <div class="stat pause" data-key="pause_time_today"><div class="k"><span id="k-pause">Пауза</span></div><div class="v num" id="t-pause">${NA}</div></div>
             </div>
             <div class="today-grid gas-grid" id="gas-grid">
-              <div class="stat heat" data-key="gas_heating" data-optional><div class="k">Газ опалення</div><div class="v num" id="g-heat">${NA}</div></div>
-              <div class="stat dhw" data-key="gas_dhw" data-optional><div class="k">Газ ГВП</div><div class="v num" id="g-dhw">${NA}</div></div>
-              <div class="stat gas" data-key="gas_total" data-optional><div class="k">Газ усього</div><div class="v num" id="g-total">${NA}</div></div>
+              <div class="stat heat" data-key="gas_heating" data-optional><div class="k"><span>Газ опалення</span></div><div class="v num" id="g-heat">${NA}</div></div>
+              <div class="stat dhw" data-key="gas_dhw" data-optional><div class="k"><span>Газ ГВП</span></div><div class="v num" id="g-dhw">${NA}</div></div>
+              <div class="stat gas" data-key="gas_total" data-optional><div class="k"><span>Газ усього</span></div><div class="v num" id="g-total">${NA}</div></div>
             </div>
             <div class="pnav">
               <div class="nav">
@@ -886,8 +885,13 @@ class GasBoilerCard extends HTMLElement {
     this._updateDay();
   }
 
-  // One statistics request per sensor for the period. A finished period does not change and is kept;
-  // a failed one is tried again on the next visit.
+  // One statistics request for the period: daily rows of every sensor (HA long-term statistics).
+  // - *_today time and count sensors reset at midnight. A day's total = the day row's «state» (the last
+  //   value before midnight); a month or year = the sum of its days, plus today's live value.
+  // - Gas sensors are running totals: the sum of the day rows' «change».
+  // A sensor without rows in the period (statistics not kept yet) shows «—», not a guess: the single
+  // «change» of recorder/statistic_during_period gave a number even for days before the gas sensors existed.
+  // A finished period does not change and is kept; a failed one is tried again on the next visit.
   async _loadRange() {
     const { start, end } = this._range();
     const id = `${this._per}:${start}`;
@@ -898,18 +902,37 @@ class GasBoilerCard extends HTMLElement {
     if (!keys.length) return;
     const entry = (this._ranges[id] = { ...(have || {}), loading: true });
     const gen = this._gen;
-    const stop = Math.min(end, Date.now());
+    const now = Date.now();
+    const stop = Math.min(end, now);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const hasToday = end > today.getTime();
+    const ms = (t) => (typeof t === 'number' ? (t < 1e12 ? t * 1000 : t) : Date.parse(t));
     try {
+      const res = await this._hass.callWS({
+        type: 'recorder/statistics_during_period',
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(stop).toISOString(),
+        statistic_ids: [...new Set(keys.map((k) => this._config[k]))],
+        period: 'day',
+        types: ['state', 'change'],
+      });
       const vals = {};
-      await Promise.all(keys.map(async (k) => {
-        const res = await this._hass.callWS({
-          type: 'recorder/statistic_during_period',
-          statistic_id: this._config[k],
-          fixed_period: { start_time: new Date(start).toISOString(), end_time: new Date(stop).toISOString() },
-          types: ['change'],
-        });
-        vals[k] = res && Number.isFinite(res.change) ? Math.max(0, res.change) : null;
-      }));
+      for (const k of keys) {
+        const rows = (res && res[this._config[k]]) || [];
+        if (GAS_KEYS.includes(k)) {
+          const ch = rows.filter((r) => Number.isFinite(r.change));
+          vals[k] = ch.length ? Math.max(0, ch.reduce((sum, r) => sum + r.change, 0)) : null;
+          continue;
+        }
+        const past = rows.filter((r) => ms(r.start) < today.getTime() && Number.isFinite(r.state));
+        let v = past.length ? past.reduce((sum, r) => sum + r.state, 0) : null;
+        if (hasToday) {
+          const live = this._num(k);
+          if (live != null) v = (v || 0) + live;
+        }
+        vals[k] = v;
+      }
       entry.vals = vals;
       entry.error = false;
     } catch (err) {

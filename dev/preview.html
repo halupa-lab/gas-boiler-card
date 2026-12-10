@@ -191,29 +191,36 @@
     ] };
   };
   let historyMode = 'ok';
-  // recorder/statistic_during_period, change: per-day averages × the days that have statistics
-  // (as in the owner's HA: the *_today sensors got statistics on 02.12.2026).
+  // Per-day values for the statistics stub (the *_today sensors got statistics on 02.12.2026).
   const STAT_FROM = new Date(2026, 11, 2).getTime();
   const PER_DAY = { heating_time_today: 10.4, dhw_time_today: 1.7, pause_time_today: 2.1, dhw_count_today: 8, pause_count_today: 26 };
   // Gas statistics start on 10.12.2026 (the gas sensors were added that day).
   const GAS_FROM = new Date(2026, 11, 10).getTime();
   const GAS_PER_DAY = { gas_heating: 5.2, gas_dhw: 0.9, gas_total: 6.1 };
-  const statChange = (msg) => {
-    const key = Object.keys(CONFIG).find((k) => CONFIG[k] === msg.statistic_id);
-    const t0 = Math.max(Date.parse(msg.fixed_period.start_time), STAT_FROM);
-    const t1 = Date.parse(msg.fixed_period.end_time);
-    if (key in GAS_PER_DAY) {
-      const g0 = Math.max(Date.parse(msg.fixed_period.start_time), GAS_FROM);
-      return t1 <= g0 ? {} : { change: GAS_PER_DAY[key] * (t1 - g0) / 86400000 };
+  // recorder/statistics_during_period, period day: one row per day that has statistics; «state» = the
+  // value at the end of the day (time / count sensors) and «change» (gas). Start in ms, as recent HA.
+  const statRows = (msg) => {
+    const out = {};
+    const t1 = Date.parse(msg.end_time);
+    for (const id of msg.statistic_ids) {
+      const key = Object.keys(CONFIG).find((k) => CONFIG[k] === id);
+      const from = key in GAS_PER_DAY ? GAS_FROM : STAT_FROM;
+      const rows = [];
+      const d = new Date(Math.max(Date.parse(msg.start_time), from));
+      d.setHours(0, 0, 0, 0);
+      for (; d.getTime() < t1; d.setDate(d.getDate() + 1)) {
+        const k = 0.8 + 0.4 * (((d.getDate() * 7) % 10) / 10);
+        if (key in GAS_PER_DAY) rows.push({ start: d.getTime(), change: GAS_PER_DAY[key] * k * Math.min(1, (t1 - d.getTime()) / 86400000) });
+        else if (key in PER_DAY) rows.push({ start: d.getTime(), state: +(PER_DAY[key] * k).toFixed(2) });
+      }
+      if (rows.length) out[id] = rows;
     }
-    if (!(key in PER_DAY) || t1 <= t0) return {};
-    const days = (t1 - t0) / 86400000;
-    return { change: PER_DAY[key] * days * (0.9 + 0.2 * ((t0 / 86400000) % 1 || 0.5)) };
+    return out;
   };
   const callWS = (msg) => {
-    if (msg.type === 'recorder/statistic_during_period') {
+    if (msg.type === 'recorder/statistics_during_period') {
       if (historyMode === 'fail') return Promise.reject({ code: 'unknown_command', message: 'stub' });
-      return new Promise((r) => setTimeout(() => r(statChange(msg)), historyMode === 'slow' ? 3000 : 200));
+      return new Promise((r) => setTimeout(() => r(statRows(msg)), historyMode === 'slow' ? 3000 : 200));
     }
     console.info('callWS', msg.type, msg.entity_ids.length, 'entities');
     if (historyMode === 'fail') return Promise.reject({ code: 'unknown_command', message: 'stub' });
