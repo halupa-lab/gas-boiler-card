@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.2';
+const CARD_VERSION = '0.7.3';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -57,6 +57,65 @@ const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a sec
 // so text and lines keep their size on a phone instead of shrinking with the card.
 // Below the plot: the status band, then the time labels.
 const CH = { h: 220, l: 30, r: 34, t: 8, b: 38 };
+
+// Chart height: the base one on the dashboard, most of the window in the large view (extra = the rest of
+// the card, measured after each draw, so the large view fills the window exactly). Same as the TECH cards.
+const chartH = (card, base, extra) => (card._big ? Math.max(base, Math.round(window.innerHeight * 0.96 - (card._bigExtra ?? extra))) : base);
+
+// Large view (⛶ on the graph card): the same card type opened over the dashboard, same approach as
+// tech-eu-i-3-card. It keeps the range, the period on screen (already loaded history is handed over)
+// and the hidden lines; closed with ✕, Esc or a click on the backdrop. Read-only like the card.
+function openBig(card) {
+  if (card._bigCard) return;
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;padding:2vh 2vw;box-sizing:border-box;';
+  const big = document.createElement(card.localName);
+  big._big = true;
+  big.style.cssText = 'display:block;width:min(1600px,96vw);height:auto;max-height:96vh;overflow:auto;border-radius:var(--ha-card-border-radius,12px);';
+  big.setConfig(card._config);
+  const draw = big._drawGraph;
+  big._drawGraph = function () {
+    draw.call(this);
+    const chart = this.shadowRoot && this.shadowRoot.querySelector('svg.chart');
+    if (!chart || !chart.getBoundingClientRect().height) return;
+    const hc = this.shadowRoot.querySelector('ha-card');
+    hc.style.height = 'auto'; // on the dashboard the card fills its grid cell; here it is as tall as its content
+    const extra = Math.round(hc.getBoundingClientRect().height - chart.getBoundingClientRect().height);
+    if (Math.abs(extra - (this._bigExtra ?? -99)) > 3) {
+      this._bigExtra = extra;
+      requestAnimationFrame(() => this._drawGraph());
+    }
+  };
+  const onResize = () => big._drawGraph();
+  // After setConfig (it resets them): what the small card shows now.
+  big._hours = card._hours;
+  big._end = card._end;
+  big._off = new Set(card._off);
+  big._hist = card._hist;
+  big._histAt = card._histAt;
+  big._past = card._past;
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const close = () => {
+    ov.remove();
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('resize', onResize);
+    card._bigCard = null;
+    card._off = new Set(big._off);
+    card._drawGraph();
+  };
+  big._bigClose = close;
+  ov.addEventListener('click', (e) => {
+    if (e.target === ov) close();
+  });
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('resize', onResize);
+  ov.appendChild(big);
+  document.body.appendChild(ov);
+  card._bigCard = big;
+  if (card._hass) big.hass = card._hass;
+}
 const BAND_H = 10;
 
 // For text from HA states that goes into innerHTML.
@@ -146,6 +205,14 @@ const STYLES = `
   ha-card { display: block; height: 100%; box-sizing: border-box; padding: 16px; container-type: inline-size; color: var(--primary-text-color); }
   .title { font-size: 1.15rem; font-weight: 600; margin-bottom: 12px; }
   .title:empty { display: none; }
+  /* Title row; the graph card has the time on its right («Зараз», the cursor's HH:MM, or a past period's end),
+     as the TECH graph cards. */
+  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+  .top .title { margin-bottom: 0; }
+  .top:not(:has(.ptime)):has(.title:empty) { display: none; }
+  .ptime { color: var(--primary-color); font-weight: 600; font-size: 0.9rem; font-variant-numeric: tabular-nums; margin-left: auto; }
+  .expand { align-self: center; display: flex; padding: 4px; margin: -4px -6px -4px 0; border: none; border-radius: 50%; background: none; color: var(--secondary-text-color); cursor: pointer; --mdc-icon-size: 20px; }
+  .expand:hover { color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127,127,127,0.15)); }
   [data-entity] { cursor: pointer; border-radius: 8px; }
   [data-entity]:focus { outline: none; }
   [data-entity]:focus-visible { box-shadow: 0 0 0 2px var(--primary-color); }
@@ -242,7 +309,7 @@ const STYLES = `
 
   .pinfo { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 16px; font-size: 0.85rem; color: var(--secondary-text-color); margin-bottom: 6px; }
   @container (max-width: 300px) { .pinfo { grid-template-columns: 1fr; } }
-  .pinfo .ptime { grid-column: 1 / -1; color: var(--primary-color); font-weight: 600; }
+  .pinfo .pstatus { grid-column: 1 / -1; color: var(--primary-color); font-weight: 600; }
   .pinfo div { display: flex; justify-content: space-between; gap: 8px; }
   .pinfo [data-line] { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; }
   .pinfo [data-line]:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); }
@@ -250,7 +317,6 @@ const STYLES = `
   .pinfo .off span { text-decoration: line-through; }
   .pinfo i, .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
   .pinfo b { color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
-  .phint { font-size: 0.75rem; margin-bottom: 4px; }
   /* touch-action: a finger moving sideways picks a moment, moving up/down still scrolls the dashboard. */
   svg.chart { width: 100%; height: auto; display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
   svg.chart text { fill: var(--secondary-text-color); font-size: 11px; font-family: inherit; }
@@ -258,6 +324,8 @@ const STYLES = `
   svg.chart .tick { stroke-dasharray: 2 4; }
   svg.chart .track { fill: var(--divider-color, #ddd); }
   svg.chart .cursor { stroke: var(--primary-color); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  svg.chart .curtime rect { fill: var(--primary-color); }
+  svg.chart .curtime text { fill: var(--text-primary-color, #fff); font-weight: 600; }
   .graph-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-top: 4px; }
   /* Spread over the card width like the range buttons; three columns when one row does not fit. */
   .legend { flex: 1 1 100%; display: flex; justify-content: space-between; gap: 2px 10px; font-size: 0.75rem; white-space: nowrap; }
@@ -281,7 +349,7 @@ const STYLES = `
     background: var(--card-background-color, #fff); border: 1px solid var(--divider-color, #ddd); }
   .graph-msg:empty { display: none; }
   .graph.loading svg.chart, .graph.loading .pinfo { opacity: 0.35; transition: opacity 0.2s; }
-  .graph.nodata .pinfo, .graph.nodata .phint { visibility: hidden; }
+  .graph.nodata .pinfo { visibility: hidden; }
 `;
 
 class GasBoilerCard extends HTMLElement {
@@ -330,6 +398,7 @@ class GasBoilerCard extends HTMLElement {
     // HA calls this on EVERY state change in the house, so updates only touch what changed.
     this._hass = hass;
     if (this._config) this._render();
+    if (this._bigCard) this._bigCard.hass = hass;
   }
 
   // Masonry view: units of 50 px, used only to balance columns.
@@ -431,7 +500,7 @@ class GasBoilerCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${STYLES}</style>
       <ha-card id="card">
-        <div class="title" id="title"></div>
+        <div class="top"><div class="title" id="title"></div>${this._graphOnly ? `<span class="ptime" id="ptime"></span><button class="expand" id="expand" aria-label="${this._big ? 'Закрити' : 'Розгорнути'}"><ha-icon icon="${this._big ? 'mdi:close' : 'mdi:arrow-expand'}"></ha-icon></button>` : ''}</div>
         <div class="nolink" data-key="link"><ha-icon icon="mdi:lan-disconnect"></ha-icon>Немає зв'язку з котлом</div>
         <div class="body">
           ${this._graphOnly ? '' : `
@@ -488,7 +557,6 @@ class GasBoilerCard extends HTMLElement {
           ${this._graphOnly ? `
           <div class="graph nodata" id="graph" hidden>
             <div class="pinfo" id="pinfo"></div>
-            <div class="phint muted" id="phint"></div>
             <div id="chartbox"><svg class="chart" id="chart"></svg><div class="graph-msg muted" id="graph-msg">Завантаження історії…</div></div>
             <div class="graph-bottom">
               <div class="legend muted" id="legend"></div>
@@ -754,6 +822,7 @@ class GasBoilerCard extends HTMLElement {
       else this._off.add(k);
       this._drawGraph();
     });
+    this._el('expand').addEventListener('click', () => (this._big ? this._bigClose() : openBig(this)));
     this._el('ranges').addEventListener('click', (e) => {
       const b = e.target.closest('[data-h]');
       if (!b) return;
@@ -933,7 +1002,8 @@ class GasBoilerCard extends HTMLElement {
     const t1 = src.t1;
     const t0 = t1 - this._hours * 3600 * 1000;
     const pw = W - CH.l - CH.r;
-    const ph = CH.h - CH.t - CH.b;
+    const GH = chartH(this, CH.h, 330); // taller in the large view
+    const ph = GH - CH.t - CH.b;
     const X = (t) => CH.l + ((t - t0) / (t1 - t0)) * pw;
     this._geo = { t0, t1, pw, w: W };
     if (this._selT != null && this._selT < t0) this._selT = null;
@@ -997,7 +1067,7 @@ class GasBoilerCard extends HTMLElement {
       const x = X(d.getTime());
       if (x < CH.l + 15 || x > W - CH.r - 15) continue;
       svg += `<line class="grid tick" x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${CH.t}" y2="${CH.t + ph}"/>`;
-      svg += `<text x="${x.toFixed(1)}" y="${CH.h - 6}" text-anchor="middle">${hhmm(d)}</text>`;
+      svg += `<text x="${x.toFixed(1)}" y="${GH - 6}" text-anchor="middle">${hhmm(d)}</text>`;
     }
 
     for (const s of visible) {
@@ -1024,8 +1094,10 @@ class GasBoilerCard extends HTMLElement {
       }
     }
     svg += `<line class="cursor" id="cursor" x1="0" x2="0" y1="${CH.t}" y2="${CH.t + ph + (g.band ? 6 + BAND_H : 0)}" visibility="hidden"/>`;
+    // The cursor's time on the time axis, over the tick labels (as on the TECH graph cards).
+    svg += `<g class="curtime" id="curtime" visibility="hidden"><rect y="${GH - 18}" width="38" height="16" rx="4"/><text y="${GH - 6}" text-anchor="middle"></text></g>`;
     const chart = this._el('chart');
-    chart.setAttribute('viewBox', `0 0 ${W} ${CH.h}`);
+    chart.setAttribute('viewBox', `0 0 ${W} ${GH}`);
     chart.innerHTML = svg;
     this._showPoint();
   }
@@ -1050,15 +1122,26 @@ class GasBoilerCard extends HTMLElement {
     // Without a cursor: now (live), or the end of the past period on screen.
     const t = sel != null ? sel : src.live ? Date.now() : src.t1 - 1;
     const cursor = this._el('cursor');
-    if (cursor) {
-      if (sel == null) cursor.setAttribute('visibility', 'hidden');
-      else {
+    const ct = this._el('curtime');
+    if (cursor && ct) {
+      if (sel == null) {
+        cursor.setAttribute('visibility', 'hidden');
+        ct.setAttribute('visibility', 'hidden');
+      } else {
         const x = (CH.l + ((sel - this._geo.t0) / (this._geo.t1 - this._geo.t0)) * this._geo.pw).toFixed(1);
         cursor.setAttribute('x1', x);
         cursor.setAttribute('x2', x);
         cursor.setAttribute('visibility', 'visible');
+        // The pill stays inside the plot at the edges.
+        const cx = Math.min(Math.max(+x, CH.l + 19), this._geo.w - CH.r - 19);
+        ct.querySelector('rect').setAttribute('x', (cx - 19).toFixed(1));
+        const txt = ct.querySelector('text');
+        txt.setAttribute('x', cx.toFixed(1));
+        txt.textContent = hhmm(new Date(sel));
+        ct.setAttribute('visibility', 'visible');
       }
     }
+    this._setText('ptime', sel != null ? hhmm(new Date(sel)) : src.live ? 'Зараз' : this._endTxt());
     const fmt = (s, v) => {
       if (v == null) return NA;
       if (s.unit === '%') return `${Math.round(v)}%`;
@@ -1072,19 +1155,18 @@ class GasBoilerCard extends HTMLElement {
       const text = valueAt(hist.status, t);
       const b = code == null ? null : bandOf(Math.round(code));
       const words = text || (b && `${b.label}${b.code == null ? ` (${Math.round(code)})` : ''}`);
-      status = b ? ` · <i style="background:${b.color}"></i>${esc(words)}` : ` · ${NA}`;
+      status = b ? `<i style="background:${b.color}"></i>${esc(words)}` : NA;
     }
     // Dimmed: lines hidden by a tap on their name.
     const off = (k) => (this._off.has(k) ? ' off' : '');
     const html =
-      `<span class="ptime">${sel != null ? hhmm(new Date(sel)) : src.live ? 'Зараз' : this._endTxt()}${status}</span>` +
+      (status ? `<span class="pstatus">${status}</span>` : '') +
       g.series.map((s) => `<div data-line="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${esc(fmt(s, valueAt(hist[s.key], t)))}</b></div>`).join('');
     // set hass comes often; rewrite the readout only when its text changed.
     if (html !== this._pinfoHtml) {
       this._pinfoHtml = html;
       this._el('pinfo').innerHTML = html;
     }
-    this._setText('phint', 'Натисни на назву, щоб сховати або показати лінію.');
   }
 }
 
