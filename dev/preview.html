@@ -188,7 +188,23 @@
     ] };
   };
   let historyMode = 'ok';
+  // recorder/statistic_during_period, change: per-day averages × the days that have statistics
+  // (as in the owner's HA: the *_today sensors got statistics on 02.12.2026).
+  const STAT_FROM = new Date(2026, 11, 2).getTime();
+  const PER_DAY = { heating_time_today: 10.4, dhw_time_today: 1.7, pause_time_today: 2.1, dhw_count_today: 8, pause_count_today: 26 };
+  const statChange = (msg) => {
+    const key = Object.keys(CONFIG).find((k) => CONFIG[k] === msg.statistic_id);
+    const t0 = Math.max(Date.parse(msg.fixed_period.start_time), STAT_FROM);
+    const t1 = Date.parse(msg.fixed_period.end_time);
+    if (!(key in PER_DAY) || t1 <= t0) return {};
+    const days = (t1 - t0) / 86400000;
+    return { change: PER_DAY[key] * days * (0.9 + 0.2 * ((t0 / 86400000) % 1 || 0.5)) };
+  };
   const callWS = (msg) => {
+    if (msg.type === 'recorder/statistic_during_period') {
+      if (historyMode === 'fail') return Promise.reject({ code: 'unknown_command', message: 'stub' });
+      return new Promise((r) => setTimeout(() => r(statChange(msg)), historyMode === 'slow' ? 3000 : 200));
+    }
     console.info('callWS', msg.type, msg.entity_ids.length, 'entities');
     if (historyMode === 'fail') return Promise.reject({ code: 'unknown_command', message: 'stub' });
     const gen = msg.no_attributes === false ? genErrors : genHistory;

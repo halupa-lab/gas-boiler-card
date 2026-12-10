@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.9';
+const CARD_VERSION = '0.8.0';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -48,8 +48,14 @@ const bandOf = (code) => BAND.find((b) => b.code === code) || BAND[BAND.length -
 const RANGES = [1, 3, 6, 12, 24];
 const HISTORY_HOURS = 24;
 const MODE_SHORT_MAX = 14; // longer status texts get the smaller two-line style («Очікування» = 10)
-const DAY_BACK_MAX = 9; // «Сьогодні» ‹ ›: today + 9 days back = the recorder's default 10 days
-const DAY_KEYS = ['heating_time_today', 'dhw_time_today', 'pause_time_today', 'dhw_count_today', 'pause_count_today'];
+// Main card ‹ period › with День / Міс. / Рік (as ev-charger-card). Today = the live states; any other
+// day, month or year = the change of each sensor over it in HA long-term statistics. The *_today sensors
+// are total_increasing (they reset at midnight, HA counts that as a new cycle), so the change over a month
+// is the month's total.
+const PERIODS = { day: 'День', month: 'Міс.', year: 'Рік' };
+const MONTHS = ['Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень', 'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень'];
+const STAT_KEYS = ['heating_time_today', 'dhw_time_today', 'pause_time_today', 'dhw_count_today', 'pause_count_today'];
+const STAT_FRESH_MS = 5 * 60 * 1000; // a period that includes now is read again after this
 const HISTORY_REFETCH_MS = 30 * 60 * 1000; // full reload: trims the window and fixes missed updates
 const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a second in a busy house
 
@@ -243,6 +249,7 @@ const fmtHours = (h) => {
   const total = Math.round(h * 60);
   const hh = Math.floor(total / 60);
   const mm = total % 60;
+  if (hh >= 100) return `${Math.round(h)} год`; // a month or a year: minutes do not matter
   return hh ? `${hh} год ${mm} хв` : `${mm} хв`;
 };
 
@@ -339,9 +346,19 @@ const STYLES = `
   .chip[hidden] { display: none; }
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
-  /* ‹ day › like the graph card: today live, past days from the recorder. */
-  .today-nav { margin-bottom: 6px; }
-  .today-nav .nav-label { font-size: 0.85rem; }
+  /* ‹ 📅 period › and День / Міс. / Рік in one row (as ev-charger-card), two rows on a narrow card. */
+  .pnav { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding-top: 8px; border-top: 1px solid var(--divider-color, #ddd); }
+  .pnav .nav { flex: 1 1 auto; min-width: 0; width: auto; gap: 2px; }
+  .pnav .nav-label { min-width: 0; gap: 6px; font-size: 0.9rem; white-space: nowrap; overflow: hidden; --mdc-icon-size: 18px; }
+  .pnav .nav-label span { overflow: hidden; text-overflow: ellipsis; }
+  .seg { display: flex; gap: 4px; flex: none; }
+  .seg button { font: inherit; font-size: 0.8rem; padding: 5px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+    border: 1px solid var(--divider-color, #ddd); background: none; color: var(--secondary-text-color); }
+  .seg button.on { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
+  @container (max-width: 380px) {
+    .pnav { flex-wrap: wrap; }
+    .pnav .seg { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); }
+  }
   .today.loading .today-grid { opacity: 0.4; }
   .today-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   @container (max-width: 280px) { .today-grid { grid-template-columns: 1fr; } }
@@ -436,8 +453,9 @@ class GasBoilerCard extends HTMLElement {
     this._graphError = false;
     this._loading = false;
     this._gen = (this._gen || 0) + 1;
-    this._dayOff = 0;  // main card: 0 = today, 1 = yesterday, …
-    this._days = {};   // past days: { [midnight ms]: { loading, error, vals: { key: number } } }
+    this._per = 'day';  // main card: day / month / year
+    this._poff = 0;     // 0 = the current one, -1 = the one before, …
+    this._ranges = {};  // { 'per:start ms': { loading, error, at, vals: { key: number } } }
     const h = Number(this._config.graph_hours);
     this._hours = RANGES.includes(h) ? h : RANGES.find((r) => r >= h) || HISTORY_HOURS;
     this._off = new Set(); // keys of lines hidden by a tap on their name
@@ -599,10 +617,13 @@ class GasBoilerCard extends HTMLElement {
           </div>
 
           <div class="today" id="today">
-            <div class="nav today-nav">
-              <button id="d-prev" aria-label="Попередній день"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
-              <button id="d-label" class="nav-label">Сьогодні</button>
-              <button id="d-next" aria-label="Наступний день" disabled><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+            <div class="pnav">
+              <div class="nav">
+                <button id="d-prev" aria-label="Назад"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+                <button id="d-label" class="nav-label" title="Повернутися до сьогодні"><ha-icon icon="mdi:calendar-blank-outline"></ha-icon><span id="d-text">Сьогодні</span></button>
+                <button id="d-next" aria-label="Вперед" disabled><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+              </div>
+              <div class="seg">${Object.entries(PERIODS).map(([p, n]) => `<button data-p="${p}">${n}</button>`).join('')}</div>
             </div>
             <div class="today-grid">
               <div class="stat heat" data-key="heating_time_today"><div class="k">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
@@ -642,9 +663,10 @@ class GasBoilerCard extends HTMLElement {
     }
     this._buildGraph();
     if (!this._graphOnly) {
-      this._el('d-prev').addEventListener('click', () => this._showDay(this._dayOff + 1));
-      this._el('d-next').addEventListener('click', () => this._showDay(this._dayOff - 1));
-      this._el('d-label').addEventListener('click', () => this._showDay(0)); // tap the date: back to today
+      this._el('d-prev').addEventListener('click', () => this._showRange(this._per, this._poff - 1));
+      this._el('d-next').addEventListener('click', () => this._showRange(this._per, this._poff + 1));
+      this._el('d-label').addEventListener('click', () => this._showRange('day', 0)); // tap the date: back to today
+      this.shadowRoot.querySelectorAll('.seg [data-p]').forEach((b) => b.addEventListener('click', () => this._showRange(b.dataset.p, 0)));
     }
     this._built = true;
   }
@@ -746,86 +768,122 @@ class GasBoilerCard extends HTMLElement {
     this._updateDay();
   }
 
-  // ----- today / a past day -----
-  // Today: the live states. A past day: the last value each *_today sensor had that day (they count
-  // from midnight, e.g. history_stats), read once from the recorder and kept.
-  _dayVal(key) {
-    if (!this._dayOff) return this._num(key);
-    const d = this._days[this._dayStart(this._dayOff)];
-    return d && d.vals ? (d.vals[key] ?? null) : null;
+  // ----- day / month / year -----
+  _range(per = this._per, off = this._poff) {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    if (per === 'day') {
+      start.setDate(start.getDate() + off);
+      end.setTime(start.getTime());
+      end.setDate(end.getDate() + 1);
+    } else if (per === 'month') {
+      start.setDate(1);
+      start.setMonth(start.getMonth() + off);
+      end.setTime(start.getTime());
+      end.setMonth(end.getMonth() + 1);
+    } else {
+      start.setMonth(0, 1);
+      start.setFullYear(start.getFullYear() + off);
+      end.setTime(start.getTime());
+      end.setFullYear(end.getFullYear() + 1);
+    }
+    return { start: start.getTime(), end: end.getTime() };
   }
 
-  _dayStart(off) {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - off);
-    return d.getTime();
+  _rangeLabel() {
+    const d = new Date(this._range().start);
+    const dm = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}`;
+    if (this._per === 'month') return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+    if (this._per === 'year') return String(d.getFullYear());
+    if (this._poff === 0) return `Сьогодні, ${dm}`;
+    if (this._poff === -1) return `Вчора, ${dm}`;
+    return `${['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][d.getDay()]}, ${dm}.${d.getFullYear()}`;
+  }
+
+  _isLive() {
+    return this._per === 'day' && this._poff === 0;
+  }
+
+  _rangeEntry() {
+    return this._ranges[`${this._per}:${this._range().start}`];
+  }
+
+  _dayVal(key) {
+    if (this._isLive()) return this._num(key);
+    const r = this._rangeEntry();
+    return r && r.vals ? (r.vals[key] ?? null) : null;
   }
 
   _updateDay() {
-    const start = this._dayStart(this._dayOff);
-    const d = this._dayOff ? this._days[start] : null;
-    this._setText('d-label', this._dayOff ? dayLabel(start) : 'Сьогодні');
-    this._el('d-next').disabled = !this._dayOff;
-    this._el('d-prev').disabled = this._dayOff >= DAY_BACK_MAX || !this._hass || !this._hass.callWS;
-    this._setClass('today', 'loading', !!this._dayOff && (!d || d.loading));
-    const fmtH = (key) => (this._dayOff && d && d.error ? NA : fmtHours(this._dayVal(key)));
+    const live = this._isLive();
+    let r = live ? null : this._rangeEntry();
+    // The current month / year grows: read it again now and then (on a hass update).
+    if (!live && r && r.vals && !r.loading && this._range().end > Date.now() && Date.now() - r.at > STAT_FRESH_MS) {
+      this._loadRange();
+      r = this._rangeEntry();
+    }
+    this._setText('d-text', this._rangeLabel());
+    this._el('d-next').disabled = this._poff >= 0;
+    this._el('d-prev').disabled = !this._hass || !this._hass.callWS;
+    this.shadowRoot.querySelectorAll('.seg [data-p]').forEach((b) => {
+      const on = b.dataset.p === this._per;
+      if (b.classList.contains('on') !== on) b.classList.toggle('on', on);
+    });
+    // While a period loads the old numbers stay, faded: no «—» flash, no jump.
+    this._setClass('today', 'loading', !live && (!r || (r.loading && !r.vals)));
+    if (!live && (!r || (r.loading && !r.vals))) return;
+    const err = !live && r.error && !r.vals;
+    const fmtH = (key) => (err ? NA : fmtHours(this._dayVal(key)));
     this._setText('t-heat', fmtH('heating_time_today'));
     this._setText('t-dhw', fmtH('dhw_time_today'));
     this._setText('t-pause', fmtH('pause_time_today'));
     const count = (key) => {
       if (!this._config[key]) return '';
-      const n = this._dayVal(key);
+      const n = err ? null : this._dayVal(key);
       return `разів: ${n == null ? NA : Math.round(n)}`;
     };
     this._setText('n-dhw', count('dhw_count_today'));
     this._setText('n-pause', count('pause_count_today'));
   }
 
-  _showDay(off) {
-    this._dayOff = Math.max(0, Math.min(DAY_BACK_MAX, off));
+  _showRange(per, off) {
+    this._per = per;
+    this._poff = Math.min(0, off);
+    if (!this._isLive()) this._loadRange();
     this._updateDay();
-    if (this._dayOff) this._loadDay(this._dayOff);
   }
 
-  // One recorder request per past day, kept: a past day does not change. A failed day is tried again
-  // on the next visit.
-  async _loadDay(off) {
-    const start = this._dayStart(off);
-    const have = this._days[start];
-    if ((have && (have.loading || have.vals)) || !this._hass || !this._hass.callWS) return;
-    const keys = DAY_KEYS.filter((k) => this._config[k]);
-    const entry = (this._days[start] = { loading: true });
+  // One statistics request per sensor for the period. A finished period does not change and is kept;
+  // a failed one is tried again on the next visit.
+  async _loadRange() {
+    const { start, end } = this._range();
+    const id = `${this._per}:${start}`;
+    const have = this._ranges[id];
+    if ((have && have.loading) || !this._hass || !this._hass.callWS) return;
+    if (have && have.vals && (end <= Date.now() || Date.now() - have.at <= STAT_FRESH_MS)) return;
+    const keys = STAT_KEYS.filter((k) => this._config[k]);
+    const entry = (this._ranges[id] = { ...(have || {}), loading: true });
     const gen = this._gen;
-    const endD = new Date(start);
-    endD.setDate(endD.getDate() + 1);
-    const end = endD.getTime();
+    const stop = Math.min(end, Date.now());
     try {
-      const res = await this._hass.callWS({
-        type: 'history/history_during_period',
-        start_time: new Date(start).toISOString(),
-        end_time: new Date(end).toISOString(),
-        entity_ids: [...new Set(keys.map((k) => this._config[k]))],
-        include_start_time_state: true, // a sensor that did not change all day still has its value
-        significant_changes_only: false,
-        minimal_response: true,
-        no_attributes: true,
-      });
       const vals = {};
-      for (const k of keys) {
-        let v = null;
-        for (const x of res[this._config[k]] || []) {
-          const t = (x.lc || x.lu) * 1000;
-          const n = parseNum(x.s);
-          if (t < end && n != null) v = n; // the last value of the day = the day's total
-        }
-        vals[k] = v;
-      }
+      await Promise.all(keys.map(async (k) => {
+        const res = await this._hass.callWS({
+          type: 'recorder/statistic_during_period',
+          statistic_id: this._config[k],
+          fixed_period: { start_time: new Date(start).toISOString(), end_time: new Date(stop).toISOString() },
+          types: ['change'],
+        });
+        vals[k] = res && Number.isFinite(res.change) ? Math.max(0, res.change) : null;
+      }));
       entry.vals = vals;
+      entry.error = false;
     } catch (err) {
-      console.warn(`${CARD_TAG}: day history`, err);
+      console.warn(`${CARD_TAG}: statistics`, err);
       entry.error = true;
     }
+    entry.at = Date.now();
     entry.loading = false;
     if (gen === this._gen && this._built) this._updateDay();
   }
