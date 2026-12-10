@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.8.3';
+const CARD_VERSION = '0.8.4';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -427,6 +427,7 @@ const STYLES = `
   .graph-msg:empty { display: none; }
   .graph.loading svg.chart, .graph.loading .pinfo { opacity: 0.35; transition: opacity 0.2s; }
   .graph.nodata .pinfo, .graph.nodata .pband { visibility: hidden; }
+  .graph.stub svg.chart { opacity: 0.35; } /* the current states only, until the history arrives */
 `;
 
 class GasBoilerCard extends HTMLElement {
@@ -1085,9 +1086,25 @@ class GasBoilerCard extends HTMLElement {
     this._drawGraph();
   }
 
+  // One point per series from hass.states: same keys and conversion as _fetchHistory.
+  _stubHist() {
+    const g = this._graphKeys();
+    if (!g || !this._hass) return {};
+    const keys = g.series.map((s) => s.key).concat(g.band ? ['service_code', 'status'] : []).filter((k) => this._config[k]);
+    const t = Date.now() - 1;
+    const hist = {};
+    for (const k of keys) {
+      const st = this._st(k);
+      hist[k] = st ? [[t, k === 'status' ? this._text('status') : parseNum(st.state)]] : [];
+    }
+    return hist;
+  }
+
   // What the graph shows now: live data up to now, or a loaded past period. null = still loading.
   _src() {
-    if (this._end == null) return this._hist ? { hist: this._hist, t1: Date.now(), live: true } : null;
+    // Live view without history yet (loading, or the load failed): a stand-in with the current states,
+    // so the card has its full height from the first frame and does not grow when the data arrives.
+    if (this._end == null) return this._hist ? { hist: this._hist, t1: Date.now(), live: true } : { hist: this._stubHist(), t1: Date.now(), live: true, stub: true };
     const p = this._past;
     if (p && p.end === this._end && p.h === this._hours) return p.hist ? { hist: p.hist, t1: p.end, live: false } : null;
     return null;
@@ -1138,6 +1155,7 @@ class GasBoilerCard extends HTMLElement {
     if (!g) return;
     if (Date.now() - this._histAt > HISTORY_REFETCH_MS) {
       this._loadHistory();
+      if (!this._hist && !this._geo) this._drawGraph(); // the stand-in in the first frame
       return;
     }
     if (!this._hist) return;
@@ -1162,7 +1180,9 @@ class GasBoilerCard extends HTMLElement {
     const src = this._src();
     const pastErr = this._end != null && this._past && this._past.error && this._past.end === this._end;
     const err = this._end == null ? this._graphError : pastErr;
-    this._setText('graph-msg', err ? 'Історія недоступна' : src ? '' : 'Завантаження історії…');
+    const stub = !!(src && src.stub);
+    this._setText('graph-msg', err ? 'Історія недоступна' : src && !stub ? '' : 'Завантаження історії…');
+    this._setClass('graph', 'stub', stub);
     // Nothing drawn yet: empty space of the same height. Drawn before: keep it faded while loading.
     this._setClass('graph', 'nodata', !src && !this._geo);
     this._setClass('graph', 'loading', !src && !!this._geo);
@@ -1299,7 +1319,7 @@ class GasBoilerCard extends HTMLElement {
     const src = this._src();
     if (!g || !src || !this._geo) return;
     const hist = src.hist;
-    const sel = this._selT;
+    const sel = src.stub ? null : this._selT; // no cursor on the stand-in
     // Without a cursor: now (live), or the end of the past period on screen.
     const t = sel != null ? sel : src.live ? Date.now() : src.t1 - 1;
     const cursor = this._el('cursor');
