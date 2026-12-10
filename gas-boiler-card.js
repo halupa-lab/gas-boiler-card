@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.3';
+const CARD_VERSION = '0.7.4';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -205,13 +205,18 @@ const STYLES = `
   ha-card { display: block; height: 100%; box-sizing: border-box; padding: 16px; container-type: inline-size; color: var(--primary-text-color); }
   .title { font-size: 1.15rem; font-weight: 600; margin-bottom: 12px; }
   .title:empty { display: none; }
-  /* Title row; the graph card has the time on its right («Зараз», the cursor's HH:MM, or a past period's end),
-     as the TECH graph cards. */
-  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+  /* Title row; the graph card has the time right after the title («Зараз», the cursor's HH:MM, or a past
+     period's end) and ⛶ at the right edge, as the TECH graph cards. */
+  .top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
   .top .title { margin-bottom: 0; }
   .top:not(:has(.ptime)):has(.title:empty) { display: none; }
-  .ptime { color: var(--primary-color); font-weight: 600; font-size: 0.9rem; font-variant-numeric: tabular-nums; margin-left: auto; }
-  .expand { align-self: center; display: flex; padding: 4px; margin: -4px -6px -4px 0; border: none; border-radius: 50%; background: none; color: var(--secondary-text-color); cursor: pointer; --mdc-icon-size: 20px; }
+  .ptime { color: var(--primary-color); font-weight: 600; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .expand { align-self: center; display: flex; padding: 4px; margin: -4px -6px -4px auto; border: none; border-radius: 50%; background: none; color: var(--secondary-text-color); cursor: pointer; --mdc-icon-size: 20px; }
+  /* Large view (as the TECH cards): title row, readout and the controls under the chart in a centred
+     600 px column, the chart full width; ✕ in the window's corner. Not «.big»: that is the block temperature. */
+  ha-card.bigview { position: relative; }
+  .bigview .top, .bigview .pinfo, .bigview .graph-bottom { max-width: 600px; margin-left: auto; margin-right: auto; }
+  .bigview .expand { position: absolute; top: 12px; right: 12px; margin: 0; }
   .expand:hover { color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127,127,127,0.15)); }
   [data-entity] { cursor: pointer; border-radius: 8px; }
   [data-entity]:focus { outline: none; }
@@ -499,7 +504,7 @@ class GasBoilerCard extends HTMLElement {
     // `data-key` marks what opens which entity's dialog; filled in below from the config.
     this.shadowRoot.innerHTML = `
       <style>${STYLES}</style>
-      <ha-card id="card">
+      <ha-card id="card" class="${this._big ? 'bigview' : ''}">
         <div class="top"><div class="title" id="title"></div>${this._graphOnly ? `<span class="ptime" id="ptime"></span><button class="expand" id="expand" aria-label="${this._big ? 'Закрити' : 'Розгорнути'}"><ha-icon icon="${this._big ? 'mdi:close' : 'mdi:arrow-expand'}"></ha-icon></button>` : ''}</div>
         <div class="nolink" data-key="link"><ha-icon icon="mdi:lan-disconnect"></ha-icon>Немає зв'язку з котлом</div>
         <div class="body">
