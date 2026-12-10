@@ -103,6 +103,9 @@
     pause_time_today: 'sensor.gas_boiler_pause_time_today',
     dhw_count_today: 'sensor.gas_boiler_dhw_count_today',
     pause_count_today: 'sensor.gas_boiler_pause_count_today',
+    gas_heating: 'sensor.gas_boiler_gas_heating',
+    gas_dhw: 'sensor.gas_boiler_gas_dhw',
+    gas_total: 'sensor.gas_boiler_gas_total',
   };
 
   const TEXTS = {
@@ -192,10 +195,17 @@
   // (as in the owner's HA: the *_today sensors got statistics on 02.12.2026).
   const STAT_FROM = new Date(2026, 11, 2).getTime();
   const PER_DAY = { heating_time_today: 10.4, dhw_time_today: 1.7, pause_time_today: 2.1, dhw_count_today: 8, pause_count_today: 26 };
+  // Gas statistics start on 10.12.2026 (the gas sensors were added that day).
+  const GAS_FROM = new Date(2026, 11, 10).getTime();
+  const GAS_PER_DAY = { gas_heating: 5.2, gas_dhw: 0.9, gas_total: 6.1 };
   const statChange = (msg) => {
     const key = Object.keys(CONFIG).find((k) => CONFIG[k] === msg.statistic_id);
     const t0 = Math.max(Date.parse(msg.fixed_period.start_time), STAT_FROM);
     const t1 = Date.parse(msg.fixed_period.end_time);
+    if (key in GAS_PER_DAY) {
+      const g0 = Math.max(Date.parse(msg.fixed_period.start_time), GAS_FROM);
+      return t1 <= g0 ? {} : { change: GAS_PER_DAY[key] * (t1 - g0) / 86400000 };
+    }
     if (!(key in PER_DAY) || t1 <= t0) return {};
     const days = (t1 - t0) / 86400000;
     return { change: PER_DAY[key] * days * (0.9 + 0.2 * ((t0 / 86400000) % 1 || 0.5)) };

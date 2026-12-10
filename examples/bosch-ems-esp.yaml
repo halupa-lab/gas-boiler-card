@@ -23,3 +23,7 @@ dhw_time_today: sensor.gas_boiler_dhw_time_today
 pause_time_today: sensor.gas_boiler_pause_time_today
 dhw_count_today: sensor.gas_boiler_dhw_count_today
 pause_count_today: sensor.gas_boiler_pause_count_today
+# Gas (estimates from the burner, gas-boiler-packages v0.6.0+): «≈ м³» for the period under the times
+gas_heating: sensor.gas_boiler_gas_heating
+gas_dhw: sensor.gas_boiler_gas_dhw
+gas_total: sensor.gas_boiler_gas_total

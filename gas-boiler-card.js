@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.8.0';
+const CARD_VERSION = '0.8.1';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -54,7 +54,10 @@ const MODE_SHORT_MAX = 14; // longer status texts get the smaller two-line style
 // is the month's total.
 const PERIODS = { day: 'День', month: 'Міс.', year: 'Рік' };
 const MONTHS = ['Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень', 'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень'];
-const STAT_KEYS = ['heating_time_today', 'dhw_time_today', 'pause_time_today', 'dhw_count_today', 'pause_count_today'];
+const STAT_KEYS = ['heating_time_today', 'dhw_time_today', 'pause_time_today', 'heating_count_today', 'dhw_count_today', 'pause_count_today'];
+// Gas (gas-boiler-packages): running totals in m³, estimates from the burner, not a gas meter («≈»).
+// Every period, today too, is their change over it in the statistics.
+const GAS_KEYS = ['gas_heating', 'gas_dhw', 'gas_total'];
 const STAT_FRESH_MS = 5 * 60 * 1000; // a period that includes now is read again after this
 const HISTORY_REFETCH_MS = 30 * 60 * 1000; // full reload: trims the window and fixes missed updates
 const LIVE_REDRAW_MS = 30 * 1000;          // set hass comes several times a second in a busy house
@@ -347,7 +350,10 @@ const STYLES = `
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
   /* ‹ 📅 period › and День / Міс. / Рік in one row (as ev-charger-card), two rows on a narrow card. */
-  .pnav { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding-top: 8px; border-top: 1px solid var(--divider-color, #ddd); }
+  .pnav { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--divider-color, #ddd); }
+  .gas-grid { margin-top: 6px; }
+  .gas-grid[hidden] { display: none; }
+  .stat.gas { --c: var(--primary-text-color); }
   .pnav .nav { flex: 1 1 auto; min-width: 0; width: auto; gap: 2px; }
   .pnav .nav-label { min-width: 0; gap: 6px; font-size: 0.9rem; white-space: nowrap; overflow: hidden; --mdc-icon-size: 18px; }
   .pnav .nav-label span { overflow: hidden; text-overflow: ellipsis; }
@@ -374,8 +380,6 @@ const STYLES = `
   @container (max-width: 440px) { .stat { padding: 8px; } .stat .v { font-size: 0.9rem; } }
   @container (max-width: 360px) { .stat .v { font-size: 0.8rem; } }
   @container (max-width: 320px) { .stat { padding: 8px 6px; } .stat .v { font-size: 0.75rem; } }
-  .stat .n { font-size: 0.75rem; }
-  .stat .n:empty { display: none; }
 
   .pinfo { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 16px; font-size: 0.85rem; color: var(--secondary-text-color); margin-bottom: 6px; }
   @container (max-width: 300px) { .pinfo { grid-template-columns: 1fr; } }
@@ -617,6 +621,16 @@ class GasBoilerCard extends HTMLElement {
           </div>
 
           <div class="today" id="today">
+            <div class="today-grid">
+              <div class="stat heat" data-key="heating_time_today"><div class="k" id="k-heat">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
+              <div class="stat dhw" data-key="dhw_time_today"><div class="k" id="k-dhw">ГВП</div><div class="v num" id="t-dhw">${NA}</div></div>
+              <div class="stat pause" data-key="pause_time_today"><div class="k" id="k-pause">Пауза</div><div class="v num" id="t-pause">${NA}</div></div>
+            </div>
+            <div class="today-grid gas-grid" id="gas-grid">
+              <div class="stat heat" data-key="gas_heating" data-optional><div class="k">Газ опалення</div><div class="v num" id="g-heat">${NA}</div></div>
+              <div class="stat dhw" data-key="gas_dhw" data-optional><div class="k">Газ ГВП</div><div class="v num" id="g-dhw">${NA}</div></div>
+              <div class="stat gas" data-key="gas_total" data-optional><div class="k">Газ усього</div><div class="v num" id="g-total">${NA}</div></div>
+            </div>
             <div class="pnav">
               <div class="nav">
                 <button id="d-prev" aria-label="Назад"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
@@ -624,11 +638,6 @@ class GasBoilerCard extends HTMLElement {
                 <button id="d-next" aria-label="Вперед" disabled><ha-icon icon="mdi:chevron-right"></ha-icon></button>
               </div>
               <div class="seg">${Object.entries(PERIODS).map(([p, n]) => `<button data-p="${p}">${n}</button>`).join('')}</div>
-            </div>
-            <div class="today-grid">
-              <div class="stat heat" data-key="heating_time_today"><div class="k">Опалення</div><div class="v num" id="t-heat">${NA}</div></div>
-              <div class="stat dhw" data-key="dhw_time_today"><div class="k">ГВП</div><div class="v num" id="t-dhw">${NA}</div><div class="n muted num" id="n-dhw" data-key="dhw_count_today"></div></div>
-              <div class="stat pause" data-key="pause_time_today"><div class="k">Пауза</div><div class="v num" id="t-pause">${NA}</div><div class="n muted num" id="n-pause" data-key="pause_count_today"></div></div>
             </div>
           </div>
           `}
@@ -809,17 +818,22 @@ class GasBoilerCard extends HTMLElement {
     return this._ranges[`${this._per}:${this._range().start}`];
   }
 
+  _statKeys() {
+    return [...(this._isLive() ? [] : STAT_KEYS), ...GAS_KEYS].filter((k) => this._config[k]);
+  }
+
   _dayVal(key) {
-    if (this._isLive()) return this._num(key);
+    if (this._isLive() && !GAS_KEYS.includes(key)) return this._num(key);
     const r = this._rangeEntry();
     return r && r.vals ? (r.vals[key] ?? null) : null;
   }
 
   _updateDay() {
     const live = this._isLive();
-    let r = live ? null : this._rangeEntry();
-    // The current month / year grows: read it again now and then (on a hass update).
-    if (!live && r && r.vals && !r.loading && this._range().end > Date.now() && Date.now() - r.at > STAT_FRESH_MS) {
+    let r = this._rangeEntry();
+    // First visit, or a period that includes now and has grown (read again now and then, on a hass update).
+    const stale = r && r.vals && !r.loading && this._range().end > Date.now() && Date.now() - r.at > STAT_FRESH_MS;
+    if ((!r && this._statKeys().length) || stale) {
       this._loadRange();
       r = this._rangeEntry();
     }
@@ -831,26 +845,44 @@ class GasBoilerCard extends HTMLElement {
       if (b.classList.contains('on') !== on) b.classList.toggle('on', on);
     });
     // While a period loads the old numbers stay, faded: no «—» flash, no jump.
-    this._setClass('today', 'loading', !live && (!r || (r.loading && !r.vals)));
-    if (!live && (!r || (r.loading && !r.vals))) return;
+    const waiting = !r || (r.loading && !r.vals);
+    this._setClass('today', 'loading', !live && waiting);
+    const gasEl = this._el('gas-grid');
+    if (gasEl) {
+      const anyGas = GAS_KEYS.some((k) => this._config[k]);
+      if (gasEl.hidden !== !anyGas) gasEl.hidden = !anyGas;
+      if (anyGas && !(waiting && !live)) {
+        const gerr = r && r.error && !r.vals;
+        const fmtG = (key) => {
+          const v = gerr || !r || !r.vals ? null : this._dayVal(key);
+          return v == null ? NA : `≈${fmtNum(v, v < 10 ? 2 : v < 100 ? 1 : 0)} м³`;
+        };
+        this._setText('g-heat', fmtG('gas_heating'));
+        this._setText('g-dhw', fmtG('gas_dhw'));
+        this._setText('g-total', fmtG('gas_total'));
+      }
+    }
+    if (!live && waiting) return;
     const err = !live && r.error && !r.vals;
     const fmtH = (key) => (err ? NA : fmtHours(this._dayVal(key)));
     this._setText('t-heat', fmtH('heating_time_today'));
     this._setText('t-dhw', fmtH('dhw_time_today'));
     this._setText('t-pause', fmtH('pause_time_today'));
-    const count = (key) => {
-      if (!this._config[key]) return '';
+    // The number of periods in brackets after the name: «ГВП (8)».
+    const label = (name, key) => {
+      if (!this._config[key]) return name;
       const n = err ? null : this._dayVal(key);
-      return `разів: ${n == null ? NA : Math.round(n)}`;
+      return `${name} (${n == null ? NA : Math.round(n)})`;
     };
-    this._setText('n-dhw', count('dhw_count_today'));
-    this._setText('n-pause', count('pause_count_today'));
+    this._setText('k-heat', label('Опалення', 'heating_count_today'));
+    this._setText('k-dhw', label('ГВП', 'dhw_count_today'));
+    this._setText('k-pause', label('Пауза', 'pause_count_today'));
   }
 
   _showRange(per, off) {
     this._per = per;
     this._poff = Math.min(0, off);
-    if (!this._isLive()) this._loadRange();
+    if (this._statKeys().length) this._loadRange();
     this._updateDay();
   }
 
@@ -862,7 +894,8 @@ class GasBoilerCard extends HTMLElement {
     const have = this._ranges[id];
     if ((have && have.loading) || !this._hass || !this._hass.callWS) return;
     if (have && have.vals && (end <= Date.now() || Date.now() - have.at <= STAT_FRESH_MS)) return;
-    const keys = STAT_KEYS.filter((k) => this._config[k]);
+    const keys = this._statKeys();
+    if (!keys.length) return;
     const entry = (this._ranges[id] = { ...(have || {}), loading: true });
     const gen = this._gen;
     const stop = Math.min(end, Date.now());
