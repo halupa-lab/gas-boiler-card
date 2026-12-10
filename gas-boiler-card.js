@@ -4,7 +4,7 @@
  * Vanilla Web Component: no build step, no dependencies, read-only (no controls, no service calls).
  * Made for a Bosch Condens 5700i W read through EMS-ESP, but every entity comes from the card YAML.
  */
-const CARD_VERSION = '0.7.4';
+const CARD_VERSION = '0.7.6';
 const CARD_TAG = 'gas-boiler-card';
 const GRAPH_TAG = 'gas-boiler-graph-card'; // the same graph as a card of its own
 const LOG_TAG = 'gas-boiler-log-card';     // list of the last modes and when they started
@@ -215,7 +215,9 @@ const STYLES = `
   /* Large view (as the TECH cards): title row, readout and the controls under the chart in a centred
      600 px column, the chart full width; ✕ in the window's corner. Not «.big»: that is the block temperature. */
   ha-card.bigview { position: relative; }
-  .bigview .top, .bigview .pinfo, .bigview .graph-bottom { max-width: 600px; margin-left: auto; margin-right: auto; }
+  .bigview .top, .bigview .pinfo, .bigview .pband, .bigview .graph-bottom { max-width: 600px; margin-left: auto; margin-right: auto; zoom: 1.2; }
+  /* Larger text in the large view (owner: «шрифт дуже малий»); zoom scales the box too, so the column shows 720 px. */
+  .bigview svg.chart text { font-size: 13px; }
   .bigview .expand { position: absolute; top: 12px; right: 12px; margin: 0; }
   .expand:hover { color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127,127,127,0.15)); }
   [data-entity] { cursor: pointer; border-radius: 8px; }
@@ -274,7 +276,8 @@ const STYLES = `
   .line[hidden] { display: none; }
   .lines { display: flex; flex-direction: column; align-items: flex-start; }
 
-  /* Two equal columns, label left and value right (value wraps under the label ≤440 px only if it does not fit); one column ≤300 px. */
+  /* Two equal columns, label left and value right on one line; a label too long for a narrow chip ends
+     with «…» (owner 2026-12-10: the value moved to a second line looked broken). One column ≤300 px. */
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
   @container (max-width: 300px) { .chips { grid-template-columns: 1fr; } }
   .chip { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; min-width: 0;
@@ -282,13 +285,6 @@ const STYLES = `
   .chip .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip b { font-weight: 600; white-space: nowrap; }
   .chip[hidden] { display: none; }
-  /* Narrow card: the value stays on the right while it fits; only when label + value do not fit
-     (e.g. Теплообмінник in a ~170 px chip) it wraps to a second line, still on the right. */
-  @container (max-width: 440px) {
-    .chip { flex-wrap: wrap; row-gap: 0; }
-    .chip .lbl { flex: 1 0 auto; max-width: calc(100% - 22px); }
-    .chip b { margin-left: auto; }
-  }
 
   /* Three tiles like the chips, each marked with its mode colour (same colours as the graph band). */
   /* ‹ day › like the graph card: today live, past days from the recorder. */
@@ -314,7 +310,11 @@ const STYLES = `
 
   .pinfo { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 16px; font-size: 0.85rem; color: var(--secondary-text-color); margin-bottom: 6px; }
   @container (max-width: 300px) { .pinfo { grid-template-columns: 1fr; } }
-  .pinfo .pstatus { grid-column: 1 / -1; color: var(--primary-color); font-weight: 600; }
+  /* Status at the cursor (or now) right under the chart, next to the status band it describes,
+     not among the line values. One reserved line, so the card does not jump. */
+  .pband { font-size: 0.85rem; line-height: 1.3; min-height: 1.3em; margin-top: 4px; color: var(--primary-color); font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pband i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
   .pinfo div { display: flex; justify-content: space-between; gap: 8px; }
   .pinfo [data-line] { cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: 0 -4px; }
   .pinfo [data-line]:hover { background: var(--secondary-background-color, rgba(127, 127, 127, 0.15)); }
@@ -354,7 +354,7 @@ const STYLES = `
     background: var(--card-background-color, #fff); border: 1px solid var(--divider-color, #ddd); }
   .graph-msg:empty { display: none; }
   .graph.loading svg.chart, .graph.loading .pinfo { opacity: 0.35; transition: opacity 0.2s; }
-  .graph.nodata .pinfo { visibility: hidden; }
+  .graph.nodata .pinfo, .graph.nodata .pband { visibility: hidden; }
 `;
 
 class GasBoilerCard extends HTMLElement {
@@ -563,6 +563,7 @@ class GasBoilerCard extends HTMLElement {
           <div class="graph nodata" id="graph" hidden>
             <div class="pinfo" id="pinfo"></div>
             <div id="chartbox"><svg class="chart" id="chart"></svg><div class="graph-msg muted" id="graph-msg">Завантаження історії…</div></div>
+            <div class="pband" id="pband"></div>
             <div class="graph-bottom">
               <div class="legend muted" id="legend"></div>
               <div class="nav">
@@ -1100,7 +1101,8 @@ class GasBoilerCard extends HTMLElement {
     }
     svg += `<line class="cursor" id="cursor" x1="0" x2="0" y1="${CH.t}" y2="${CH.t + ph + (g.band ? 6 + BAND_H : 0)}" visibility="hidden"/>`;
     // The cursor's time on the time axis, over the tick labels (as on the TECH graph cards).
-    svg += `<g class="curtime" id="curtime" visibility="hidden"><rect y="${GH - 18}" width="38" height="16" rx="4"/><text y="${GH - 6}" text-anchor="middle"></text></g>`;
+    const pillW = this._big ? 44 : 38;
+    svg += `<g class="curtime" id="curtime" visibility="hidden"><rect y="${GH - 18}" width="${pillW}" height="16" rx="4"/><text y="${GH - 6}" text-anchor="middle"></text></g>`;
     const chart = this._el('chart');
     chart.setAttribute('viewBox', `0 0 ${W} ${GH}`);
     chart.innerHTML = svg;
@@ -1138,8 +1140,9 @@ class GasBoilerCard extends HTMLElement {
         cursor.setAttribute('x2', x);
         cursor.setAttribute('visibility', 'visible');
         // The pill stays inside the plot at the edges.
-        const cx = Math.min(Math.max(+x, CH.l + 19), this._geo.w - CH.r - 19);
-        ct.querySelector('rect').setAttribute('x', (cx - 19).toFixed(1));
+        const half = this._big ? 22 : 19; // wider pill for the larger text of the large view
+        const cx = Math.min(Math.max(+x, CH.l + half), this._geo.w - CH.r - half);
+        ct.querySelector('rect').setAttribute('x', (cx - half).toFixed(1));
         const txt = ct.querySelector('text');
         txt.setAttribute('x', cx.toFixed(1));
         txt.textContent = hhmm(new Date(sel));
@@ -1165,9 +1168,16 @@ class GasBoilerCard extends HTMLElement {
     // Dimmed: lines hidden by a tap on their name.
     const off = (k) => (this._off.has(k) ? ' off' : '');
     const html =
-      (status ? `<span class="pstatus">${status}</span>` : '') +
       g.series.map((s) => `<div data-line="${s.key}" class="${off(s.key)}"><span><i style="background:${s.color}"></i>${s.label}</span><b>${esc(fmt(s, valueAt(hist[s.key], t)))}</b></div>`).join('');
     // set hass comes often; rewrite the readout only when its text changed.
+    const bandEl = this._el('pband');
+    if (bandEl) {
+      if (bandEl.hidden !== !g.band) bandEl.hidden = !g.band;
+      if (status !== this._pbandHtml) {
+        this._pbandHtml = status;
+        bandEl.innerHTML = status; // built from esc() text and our own colours
+      }
+    }
     if (html !== this._pinfoHtml) {
       this._pinfoHtml = html;
       this._el('pinfo').innerHTML = html;
